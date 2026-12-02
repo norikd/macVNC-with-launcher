@@ -4,6 +4,8 @@
 
 @property (nonatomic, assign) CGDirectDisplayID displayID;
 @property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, assign) size_t outputWidth;
+@property (nonatomic, assign) size_t outputHeight;
 
 // handlers
 @property (nonatomic, copy, nonnull) void (^frameHandler)(CMSampleBufferRef sampleBuffer);
@@ -44,10 +46,18 @@
             return;
         }
 
+        /*
+          The output size is fixed by the first start: the VNC framebuffer is
+          allocated once, so after a resolution change, a restarted stream
+          scales the display to the size the framebuffer already has.
+        */
+        if (self.outputWidth == 0) {
+            self.outputWidth = display.width;
+            self.outputHeight = display.height;
+        }
         SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-        // can later be adjusted for server-side scaling
-        config.width = display.width;
-        config.height = display.height;
+        config.width = self.outputWidth;
+        config.height = self.outputHeight;
         // set max frame rate to 60 FPS
         config.minimumFrameInterval = CMTimeMake(1, 60);
         config.pixelFormat = kCVPixelFormatType_32BGRA;

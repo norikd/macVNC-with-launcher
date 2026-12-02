@@ -57,6 +57,7 @@ void *backBuffer;
 int displayNumber = -1;
 /* The corresponding multi-sceen display ID */
 CGDirectDisplayID displayID;
+static ScreenCapturer *capturer;
 
 /* The server's private event source */
 CGEventSourceRef eventSource;
@@ -397,8 +398,9 @@ PtrAddEvent(int buttonMask, int x, int y, rfbClientPtr cl)
 
     undim();
 
-    position.x = x + displayBounds.origin.x;
-    position.y = y + displayBounds.origin.y;
+    /* The framebuffer keeps its size when the display's resolution changes, so scale. */
+    position.x = displayBounds.origin.x + x * displayBounds.size.width / rfbScreen->width;
+    position.y = displayBounds.origin.y + y * displayBounds.size.height / rfbScreen->height;
 
     /* map buttons 4 5 6 7 to scroll events as per https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#745pointerevent */
     if(buttonMask & (1 << 3))
@@ -570,7 +572,7 @@ ScreenInit(int argc, char**argv)
   rfbScreen->ptrAddEvent = PtrAddEvent;
   rfbScreen->kbdAddEvent = KbdAddEvent;
 
-  ScreenCapturer *capturer = [[ScreenCapturer alloc] initWithDisplay: displayID
+  capturer = [[ScreenCapturer alloc] initWithDisplay: displayID
                                                         frameHandler:^(CMSampleBufferRef sampleBuffer) {
           rfbClientIteratorPtr iterator;
           rfbClientPtr cl;
@@ -626,7 +628,7 @@ ScreenInit(int argc, char**argv)
             ScreenCaptureKit does not have something like CGDisplayStreamUpdateGetRects(),
             so mark the whole framebuffer.
            */
-          rfbMarkRectAsModified(rfbScreen, 0, 0, CGDisplayPixelsWide(displayID), CGDisplayPixelsHigh(displayID));
+          rfbMarkRectAsModified(rfbScreen, 0, 0, rfbScreen->width, rfbScreen->height);
 
           /* Swapping framebuffers finished, reenable client reads. */
           iterator=rfbGetClientIterator(rfbScreen);
@@ -639,9 +641,17 @@ ScreenInit(int argc, char**argv)
           fprintf(stderr, "Error: %s\n", [error.description UTF8String]);
           if(error.code == SCStreamErrorUserDeclined) {
               fprintf(stderr, "Could not get screen contents. Check if the program has been given screen recording permissions in 'System Preferences'->'Security & Privacy'->'Privacy'->'Screen Recording'.\n");
+              exit(EXIT_FAILURE);
           }
-          //TODO handle other errors
-          exit(EXIT_FAILURE);
+          /*
+            Anything else, such as the stream stopping when the display is
+            reconfigured: keep serving and restart the capture. Exiting would
+            also drop the -blank and -lockinput state.
+          */
+          fprintf(stderr, "Restarting screen capture in 1 second\n");
+          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+              [capturer startCapture];
+          });
       }];
   [capturer startCapture];
 
@@ -748,6 +758,59 @@ static void setClientsActive(rfbBool active)
         setLocalInputLocked(active);
 }
 
+/*
+  A display reconfiguration, such as a client changing the resolution, makes
+  macOS reload the ColorSync profile, which undoes the blanking, and can disable
+  the event taps. Re-apply both when it ends, and check every second as well,
+  since the profile can be reloaded after the reconfiguration callback.
+*/
+static void reapplyClientsActive(void)
+{
+    pthread_mutex_lock(&blankMutex);
+    if (connectedClients > 0) {
+        if (blankScreen) {
+            CGGammaValue rMin, rMax, rGamma, gMin, gMax, gGamma, bMin, bMax, bGamma;
+            if (CGGetDisplayTransferByFormula(displayID, &rMin, &rMax, &rGamma, &gMin, &gMax, &gGamma,
+                                              &bMin, &bMax, &bGamma) != kCGErrorSuccess ||
+                rMax != 0 || gMax != 0 || bMax != 0)
+                setScreenBlanked(TRUE);
+        }
+        if (lockInput && (!CGEventTapIsEnabled(localPointerTap) || !CGEventTapIsEnabled(localKeyboardTap)))
+            setLocalInputLocked(TRUE);
+    }
+    pthread_mutex_unlock(&blankMutex);
+}
+
+/*
+  Clients such as Screen Sharing go back to showing their own pointer after the
+  display is reconfigured, so send them the invisible cursor shape again.
+*/
+static void resendCursorShape(void)
+{
+    rfbClientIteratorPtr iterator = rfbGetClientIterator(rfbScreen);
+    rfbClientPtr cl;
+    while ((cl = rfbClientIteratorNext(iterator)))
+        cl->cursorWasChanged = TRUE;
+    rfbReleaseClientIterator(iterator);
+}
+
+static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo)
+{
+    if (flags & kCGDisplayBeginConfigurationFlag)
+        return;
+    reapplyClientsActive();
+    resendCursorShape();
+    /* Once more after the capture has had time to restart. */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        resendCursorShape();
+    });
+}
+
+static void clientsActiveWatchdog(CFRunLoopTimerRef timer, void *info)
+{
+    reapplyClientsActive();
+}
+
 void clientGone(rfbClientPtr cl)
 {
     pthread_mutex_lock(&blankMutex);
@@ -818,14 +881,15 @@ int main(int argc,char *argv[])
 
   /*
      The VNC machinery is in the background now and framebuffer updating happens on another thread as well.
-     The main thread only serves the local input lock's event tap, if there is one.
+     The main thread serves the local input lock's event taps, capture restarts and the watchdog that keeps
+     -blank and -lockinput in force across display reconfigurations.
   */
-  if(lockInput)
+  CGDisplayRegisterReconfigurationCallback(displayReconfigured, NULL);
+  CFRunLoopTimerRef watchdog = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 1, 1, 0, 0,
+                                                    clientsActiveWatchdog, NULL);
+  CFRunLoopAddTimer(CFRunLoopGetMain(), watchdog, kCFRunLoopCommonModes);
+  while(1)
       CFRunLoopRun();
-  while(1) {
-      /* Nothing left to do on the main thread. */
-      sleep(1);
-  }
 
   dimmingShutdown();
 
