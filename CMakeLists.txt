@@ -60,4 +60,14 @@ set(BU_CHMOD_BUNDLE_ITEMS ON) # as per https://cmake.org/Bug/view.php?id=13833
 include(BundleUtilities)
 fixup_bundle(\"${APP}\"   \"\"   \"${DIRS}\")
    " COMPONENT Runtime)
-INSTALL(FILES README.md DESTINATION ${APP})
+# Not the bundle root: codesign refuses to seal loose files there.
+INSTALL(FILES README.md DESTINATION ${APP}/Contents/Resources)
+# fixup_bundle rewrites install names with install_name_tool, which invalidates
+# the copied dylibs' signatures, and arm64 kills a process that maps such code
+# at launch. Re-sign the finished bundle ad hoc, last.
+INSTALL(CODE "
+execute_process(COMMAND codesign --force --deep --sign - \"${APP}\" RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR \"codesign of ${APP} failed\")
+endif()
+   " COMPONENT Runtime)
