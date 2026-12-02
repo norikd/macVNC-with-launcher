@@ -26,6 +26,10 @@ static NSString *const PortKey = @"port";
 static NSString *const ViewOnlyKey = @"viewOnly";
 static NSString *const BlankKey = @"blankScreen";
 static NSString *const LockInputKey = @"lockInput";
+static NSString *const ColoursKey = @"colors";
+static NSString *const EncodingKey = @"encoding";
+static NSString *const CompressionKey = @"compressLevel";
+static NSString *const JpegQualityKey = @"jpegQuality";
 
 #pragma mark - Keychain
 
@@ -76,6 +80,24 @@ static NSTextField *label(NSString *text)
     return field;
 }
 
+/* A dropdown of (title, value) pairs; "" is the server's default. Selects the saved value. */
+static NSPopUpButton *popUp(NSArray<NSArray<NSString *> *> *items, NSString *savedValue)
+{
+    NSPopUpButton *button = [NSPopUpButton new];
+    for (NSArray<NSString *> *item in items) {
+        [button addItemWithTitle:item[0]];
+        button.lastItem.representedObject = item[1];
+        if ([item[1] isEqualToString:savedValue ?: @""])
+            [button selectItem:button.lastItem];
+    }
+    return button;
+}
+
+static NSString *selectedValue(NSPopUpButton *button)
+{
+    return button.selectedItem.representedObject ?: @"";
+}
+
 static NSTextField *note(NSString *text)
 {
     NSTextField *field = [NSTextField wrappingLabelWithString:text];
@@ -94,6 +116,7 @@ static NSTextField *note(NSString *text)
     NSTextField *_portField;
     NSSecureTextField *_passwordField;
     NSButton *_viewOnlyBox, *_blankBox, *_lockInputBox;
+    NSPopUpButton *_coloursPopUp, *_encodingPopUp, *_compressionPopUp, *_jpegQualityPopUp;
     NSTextField *_statusLabel;
     NSButton *_startButton, *_stopButton;
     NSTimer *_statusTimer;
@@ -140,6 +163,10 @@ static NSTextField *note(NSString *text)
     [defaults setBool:_viewOnlyBox.state == NSControlStateValueOn forKey:ViewOnlyKey];
     [defaults setBool:_blankBox.state == NSControlStateValueOn forKey:BlankKey];
     [defaults setBool:_lockInputBox.state == NSControlStateValueOn forKey:LockInputKey];
+    [defaults setObject:selectedValue(_coloursPopUp) forKey:ColoursKey];
+    [defaults setObject:selectedValue(_encodingPopUp) forKey:EncodingKey];
+    [defaults setObject:selectedValue(_compressionPopUp) forKey:CompressionKey];
+    [defaults setObject:selectedValue(_jpegQualityPopUp) forKey:JpegQualityKey];
     savePassword(_passwordField.stringValue);
 }
 
@@ -192,6 +219,15 @@ static NSTextField *note(NSString *text)
         [args addObject:@"-blank"];
     if (_lockInputBox.state == NSControlStateValueOn)
         [args addObject:@"-lockinput"];
+    /* The values are fixed strings from the dropdowns, never user text, so no quoting. */
+    if (selectedValue(_coloursPopUp).length)
+        [args addObjectsFromArray:@[@"-colors", selectedValue(_coloursPopUp)]];
+    if ([selectedValue(_encodingPopUp) isEqualToString:@"raw"])
+        [args addObject:@"-rawencoding"];
+    if (selectedValue(_compressionPopUp).length)
+        [args addObjectsFromArray:@[@"-compresslevel", selectedValue(_compressionPopUp)]];
+    if (selectedValue(_jpegQualityPopUp).length)
+        [args addObjectsFromArray:@[@"-jpegquality", selectedValue(_jpegQualityPopUp)]];
 
     /*
       The server runs as a child so the script can record its pid and still exit 0
@@ -305,6 +341,24 @@ static NSTextField *note(NSString *text)
     _blankBox.state = [defaults boolForKey:BlankKey] ? NSControlStateValueOn : NSControlStateValueOff;
     _lockInputBox.state = [defaults boolForKey:LockInputKey] ? NSControlStateValueOn : NSControlStateValueOff;
 
+    _coloursPopUp = popUp(@[@[@"Millions (full colour)", @""],
+                            @[@"Thousands", @"thousands"],
+                            @[@"256 colours", @"256"]], [defaults stringForKey:ColoursKey]);
+    _encodingPopUp = popUp(@[@[@"Client's choice", @""],
+                             @[@"Raw (uncompressed, for fast networks)", @"raw"]], [defaults stringForKey:EncodingKey]);
+    NSMutableArray *levels = [NSMutableArray arrayWithObject:@[@"Client's choice", @""]];
+    for (int level = 0; level <= 9; level++) {
+        NSString *title = level == 0 ? @"0 – none" : level == 1 ? @"1 – fastest" : level == 9 ? @"9 – smallest"
+                                                                                  : [NSString stringWithFormat:@"%d", level];
+        [levels addObject:@[title, [NSString stringWithFormat:@"%d", level]]];
+    }
+    _compressionPopUp = popUp(levels, [defaults stringForKey:CompressionKey]);
+    _jpegQualityPopUp = popUp(@[@[@"Client's choice", @""],
+                                @[@"Low", @"2"],
+                                @[@"Medium", @"5"],
+                                @[@"High", @"8"],
+                                @[@"Best", @"9"]], [defaults stringForKey:JpegQualityKey]);
+
     _statusLabel = [NSTextField labelWithString:@""];
 
     NSView *none = NSGridCell.emptyContentView;
@@ -315,12 +369,21 @@ static NSTextField *note(NSString *text)
         @[label(@"Options:"), _viewOnlyBox],
         @[none, _blankBox],
         @[none, _lockInputBox],
+        @[label(@"Colours:"), _coloursPopUp],
+        @[label(@"Encoding:"), _encodingPopUp],
+        @[label(@"Compression:"), _compressionPopUp],
+        @[label(@"JPEG quality:"), _jpegQualityPopUp],
+        @[none, note(@"Compression applies to Zlib and Tight, JPEG quality to Tight when the client uses JPEG. "
+                      "Raw ignores both. The client still picks the encoding unless Raw is set.")],
         @[label(@"Status:"), _statusLabel],
     ]];
     grid.rowSpacing = 12;
     grid.columnSpacing = 12;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
     [grid rowAtIndex:2].topPadding = -4;
+    [grid rowAtIndex:6].topPadding = 8;   /* picture options, a group of their own */
+    [grid rowAtIndex:10].topPadding = -4;
+    [[grid cellAtColumnIndex:1 rowIndex:10].contentView.widthAnchor constraintEqualToConstant:380].active = YES;
 
     _startButton = [NSButton buttonWithTitle:@"Start Server" target:self action:@selector(start:)];
     _startButton.keyEquivalent = @"\r";

@@ -55,6 +55,22 @@ void *backBuffer;
 
 /* The multi-sceen display number chosen by the user */
 int displayNumber = -1;
+
+/*
+  Picture options. In VNC the client picks the encoding and the pixel format,
+  and the server learns only the client's first choice of encoding, so these
+  override only what is safe for any client to receive:
+  - colourMask drops low bits of every pixel; the wire format is unchanged, but
+    fewer distinct colours compress much smaller. 0 keeps full colour.
+  - compressLevel and jpegQuality (0-9, -1 = client's choice) replace the levels
+    the client asked for. Neither changes how a client decodes, and JPEG quality
+    applies only to a client that already enabled JPEG.
+  - rawEncoding sends Raw, which every client must support.
+*/
+static uint32_t colourMask = 0;
+static int compressLevel = -1;
+static int jpegQuality = -1;
+static rfbBool rawEncoding = FALSE;
 /* The corresponding multi-sceen display ID */
 CGDirectDisplayID displayID;
 static ScreenCapturer *capturer;
@@ -602,8 +618,18 @@ ScreenInit(int argc, char**argv)
                       CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer), srcStride,
                       rfbScreen->width, rfbScreen->height, dstStride);
           });
-          for (size_t y = 0; y < rows; y++)
-              memcpy(dst + y * dstStride, src + y * srcStride, rowBytes);
+          if (colourMask) {
+              /* BGRA in memory, so 0xAARRGGBB as a little-endian word. */
+              for (size_t y = 0; y < rows; y++) {
+                  const uint32_t *srcRow = (const uint32_t *)(src + y * srcStride);
+                  uint32_t *dstRow = (uint32_t *)(dst + y * dstStride);
+                  for (size_t x = 0; x < rowBytes / 4; x++)
+                      dstRow[x] = srcRow[x] & colourMask;
+              }
+          } else {
+              for (size_t y = 0; y < rows; y++)
+                  memcpy(dst + y * dstStride, src + y * srcStride, rowBytes);
+          }
 
           CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
 
@@ -811,6 +837,37 @@ static void clientsActiveWatchdog(CFRunLoopTimerRef timer, void *info)
     reapplyClientsActive();
 }
 
+/* Called before every framebuffer update, so it wins over what the client last asked for. */
+static void applyPictureOptions(rfbClientPtr cl)
+{
+    /* libvncserver's mapping of the 0-9 JPEG quality levels to libjpeg-turbo's settings. */
+    static const int turboQuality[10] = {15, 29, 41, 42, 62, 77, 79, 86, 92, 100};
+    static const int turboSubsampling[10] = {1, 1, 1, 2, 2, 2, 0, 0, 0, 0};
+
+    if (rawEncoding)
+        cl->preferredEncoding = rfbEncodingRaw;
+    if (compressLevel >= 0) {
+        cl->zlibCompressLevel = compressLevel;
+        cl->tightCompressLevel = compressLevel;
+    }
+    if (jpegQuality >= 0 && cl->tightQualityLevel >= 0) {
+        cl->tightQualityLevel = jpegQuality;
+        cl->turboQualityLevel = turboQuality[jpegQuality];
+        cl->turboSubsampLevel = turboSubsampling[jpegQuality];
+    }
+}
+
+static int levelArgument(const char *option, const char *value)
+{
+    char *end;
+    long level = value ? strtol(value, &end, 10) : -1;
+    if (!value || *end || level < 0 || level > 9) {
+        fprintf(stderr, "%s takes a level from 0 to 9\n", option);
+        exit(EXIT_FAILURE);
+    }
+    return (int)level;
+}
+
 void clientGone(rfbClientPtr cl)
 {
     pthread_mutex_lock(&blankMutex);
@@ -843,6 +900,24 @@ int main(int argc,char *argv[])
       blankScreen=TRUE;
     } else if(strcmp(argv[i],"-lockinput")==0) {
       lockInput=TRUE;
+    } else if(strcmp(argv[i],"-colors")==0) {
+      const char *colours = i + 1 < argc ? argv[i+1] : "";
+      if(strcmp(colours,"millions")==0)
+        colourMask = 0;
+      else if(strcmp(colours,"thousands")==0)
+        colourMask = 0xFFF8F8F8; /* 5 bits per channel */
+      else if(strcmp(colours,"256")==0)
+        colourMask = 0xFFE0E0C0; /* 3 bits red and green, 2 blue */
+      else {
+        fprintf(stderr, "-colors takes millions, thousands or 256\n");
+        exit(EXIT_FAILURE);
+      }
+    } else if(strcmp(argv[i],"-compresslevel")==0) {
+      compressLevel = levelArgument(argv[i], i + 1 < argc ? argv[i+1] : NULL);
+    } else if(strcmp(argv[i],"-jpegquality")==0) {
+      jpegQuality = levelArgument(argv[i], i + 1 < argc ? argv[i+1] : NULL);
+    } else if(strcmp(argv[i],"-rawencoding")==0) {
+      rawEncoding = TRUE;
     } else if(strcmp(argv[i],"-display")==0) {
 	displayNumber = atoi(argv[i+1]);
     } else if(strcmp(argv[i],"-h") == 0 || strcmp(argv[i],"--help") == 0)  {
@@ -851,6 +926,10 @@ int main(int argc,char *argv[])
         fprintf(stderr, "-lockinput             Ignore the local keyboard and mouse while a client is connected\n");
         fprintf(stderr, "                       (except keystrokes to a password field or other secure input)\n");
         fprintf(stderr, "-display <index>       Only export specified display\n");
+        fprintf(stderr, "-colors <depth>        millions (default), thousands or 256: fewer colours, less data\n");
+        fprintf(stderr, "-compresslevel <0-9>   Zlib and Tight compression level, instead of the client's\n");
+        fprintf(stderr, "-jpegquality <0-9>     Tight JPEG quality, for clients that use JPEG, instead of the client's\n");
+        fprintf(stderr, "-rawencoding           Send uncompressed Raw, whatever the client prefers (fast networks)\n");
         rfbUsage();
         exit(EXIT_SUCCESS);
     }
@@ -876,6 +955,8 @@ int main(int argc,char *argv[])
   if(!ScreenInit(argc,argv))
       exit(1);
   rfbScreen->newClientHook = newClient;
+  if(rawEncoding || compressLevel >= 0 || jpegQuality >= 0)
+      rfbScreen->displayHook = applyPictureOptions;
 
   rfbRunEventLoop(rfbScreen,-1,TRUE);
 

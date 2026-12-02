@@ -60,6 +60,15 @@ While a client is connected, `-blank` blacks out the local screen and `-lockinpu
 local keyboard and mouse. Keystrokes to an app holding secure input, such as Terminal or a
 password field, still get through.
 
+In VNC the client picks the encoding and colour format, so the picture options override only
+what any client can still decode:
+
+* `-colors thousands` or `-colors 256` reduces the colours the server captures. The client's
+  pixel format is unchanged, but the picture compresses much smaller.
+* `-compresslevel <0-9>` sets the Zlib and Tight compression level.
+* `-jpegquality <0-9>` sets the Tight JPEG quality, for clients that already use JPEG.
+* `-rawencoding` sends uncompressed Raw, which every client supports, for fast networks.
+
 # License
 
 As its predecessors, macVNC is licensed under the GPL version 2. See [COPYING](COPYING) for more information.

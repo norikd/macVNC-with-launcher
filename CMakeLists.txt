@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.18)
+# Optimise by default: the server touches every pixel of every captured frame.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 project(macVNC VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
