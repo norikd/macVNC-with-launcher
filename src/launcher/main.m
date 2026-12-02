@@ -197,17 +197,19 @@ static NSTextField *note(NSString *text)
       The server runs as a child so the script can record its pid and still exit 0
       when it is stopped (Stop, Ctrl-C, or closing the window), which lets Terminal
       close the window. If the server fails by itself its exit status is kept, so
-      the window stays open showing the error.
+      the window stays open showing the error. The window minimizes itself at once
+      (xterm's CSI 2 t) and comes back (CSI 1 t) only when there is an error to show.
     */
     NSString *script = [NSString stringWithFormat:@"#!/bin/sh\n"
                                                    "# Written by the macVNC app each time it starts the server.\n"
+                                                   "printf '\\033[2t'\n"
                                                    "%@ &\n"
                                                    "pid=$!\n"
                                                    "echo $pid > %@\n"
                                                    "trap 'kill $pid 2>/dev/null' INT TERM HUP\n"
                                                    "wait $pid; status=$?\n"
                                                    "while kill -0 $pid 2>/dev/null; do wait $pid; status=$?; done\n"
-                                                   "case $status in 129|130|143) exit 0 ;; *) exit $status ;; esac\n",
+                                                   "case $status in 129|130|143) exit 0 ;; *) printf '\\033[1t'; exit $status ;; esac\n",
                                                    [args componentsJoinedByString:@" "],
                                                    shellQuote([self supportFile:@"server.pid"].path)];
     NSURL *scriptURL = [self supportFile:@"start-server.sh"];
