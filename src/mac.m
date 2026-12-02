@@ -200,6 +200,8 @@ static int specialKeyMap[] = {
     XK_Meta_R,            58,      /* Logo Right (-> Option) */
     XK_Alt_L,             55,      /* Alt Left (-> Command) */
     XK_Alt_R,             55,      /* Alt Right (-> Command) */
+    XK_Super_L,           55,      /* Super Left (-> Command) */
+    XK_Super_R,           55,      /* Super Right (-> Command) */
     XK_ISO_Level3_Shift,  61,      /* Alt-Gr (-> Option Right) */
     0x1008FF2B,           63,      /* Fn */
 
@@ -214,6 +216,29 @@ static int specialKeyMap[] = {
 /* Global shifting modifier states */
 rfbBool isShiftDown;
 rfbBool isAltGrDown;
+/* The other modifiers, tracked so every posted key carries exactly the client's modifier flags. */
+static rfbBool isCommandDown, isOptionDown, isControlDown;
+
+/* Record a modifier key's state; returns FALSE for any other key. */
+static rfbBool trackModifier(rfbKeySym keySym, rfbBool down)
+{
+    switch (keySym) {
+    case XK_Shift_L: case XK_Shift_R: isShiftDown = down; return TRUE;
+    case XK_Control_L: case XK_Control_R: isControlDown = down; return TRUE;
+    case XK_Alt_L: case XK_Alt_R: case XK_Super_L: case XK_Super_R: isCommandDown = down; return TRUE;
+    case XK_Meta_L: case XK_Meta_R: isOptionDown = down; return TRUE;
+    case XK_ISO_Level3_Shift: isAltGrDown = down; return TRUE;
+    default: return FALSE;
+    }
+}
+
+static CGEventFlags modifierFlags(void)
+{
+    return (isShiftDown ? kCGEventFlagMaskShift : 0) |
+           (isControlDown ? kCGEventFlagMaskControl : 0) |
+           (isCommandDown ? kCGEventFlagMaskCommand : 0) |
+           (isOptionDown || isAltGrDown ? kCGEventFlagMaskAlternate : 0);
+}
 
 
 static int
@@ -399,11 +424,7 @@ KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
     if(specialKeyFound) {
 	/* keycode for special key found */
 	keyboardEvent = CGEventCreateKeyboardEvent(eventSource, keyCode, down);
-	/* save state of shifting modifiers */
-	if(keySym == XK_ISO_Level3_Shift)
-	    isAltGrDown = down;
-	if(keySym == XK_Shift_L || keySym == XK_Shift_R)
-	    isShiftDown = down;
+	trackModifier(keySym, down);
 
     } else {
 	/* look for char key */
@@ -429,8 +450,13 @@ KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
 	CFRelease(charStr);
     }
 
-    /* Set the Shift modifier explicitly as MacOS sometimes gets internal state wrong and Shift stuck. */
-    CGEventSetFlags(keyboardEvent, CGEventGetFlags(keyboardEvent) & (isShiftDown ? kCGEventFlagMaskShift : ~kCGEventFlagMaskShift));
+    /*
+      Set the modifier flags explicitly from the client's key state: the private event
+      source does not reliably carry them, and macOS sometimes gets them stuck.
+    */
+    CGEventSetFlags(keyboardEvent, (CGEventGetFlags(keyboardEvent) &
+                                    ~(kCGEventFlagMaskShift | kCGEventFlagMaskControl |
+                                      kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate)) | modifierFlags());
 
     CGEventPost(kCGSessionEventTap, keyboardEvent);
     CFRelease(keyboardEvent);
