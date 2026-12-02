@@ -74,6 +74,38 @@ static rfbBool rawEncoding = FALSE;
 /* The corresponding multi-sceen display ID */
 CGDirectDisplayID displayID;
 static ScreenCapturer *capturer;
+/* Set when the next frame must be sent whole: at start, and after a capture restart or display change. */
+static volatile rfbBool fullUpdateNeeded = TRUE;
+
+/*
+  Mark what changed in this frame. ScreenCaptureKit reports dirty rectangles in
+  the capture buffer's pixels; marking only those, instead of the whole screen,
+  keeps each update small, which is most of the server's latency. Falls back to
+  the whole screen when a frame carries none or one does not fit.
+*/
+static void markFrameModified(NSDictionary *frameInfo, size_t width, size_t height)
+{
+    NSArray *dirtyRects = frameInfo[SCStreamFrameInfoDirtyRects];
+    if (fullUpdateNeeded || dirtyRects.count == 0) {
+        fullUpdateNeeded = FALSE;
+        rfbMarkRectAsModified(rfbScreen, 0, 0, rfbScreen->width, rfbScreen->height);
+        return;
+    }
+    for (id value in dirtyRects) {
+        CGRect rect = CGRectNull;
+        if ([value isKindOfClass:NSDictionary.class])
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)value, &rect);
+        else if ([value isKindOfClass:NSValue.class])
+            rect = [value rectValue];
+        if (CGRectIsNull(rect) || CGRectGetMaxX(rect) > width || CGRectGetMaxY(rect) > height) {
+            rfbMarkRectAsModified(rfbScreen, 0, 0, rfbScreen->width, rfbScreen->height);
+            return;
+        }
+        /* rfbMarkRectAsModified clips to the framebuffer; pad a pixel for fractional edges. */
+        rfbMarkRectAsModified(rfbScreen, (int)floor(rect.origin.x) - 1, (int)floor(rect.origin.y) - 1,
+                              (int)ceil(CGRectGetMaxX(rect)) + 1, (int)ceil(CGRectGetMaxY(rect)) + 1);
+    }
+}
 
 /* The server's private event source */
 CGEventSourceRef eventSource;
@@ -596,6 +628,11 @@ ScreenInit(int argc, char**argv)
            /*
              Copy new frame to back buffer.
            */
+          /* Idle frames (nothing changed) and other non-complete ones carry no new content. */
+          NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+          NSDictionary *frameInfo = attachments.firstObject;
+          if (frameInfo && [frameInfo[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete)
+              return;
           CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
           if(!pixelBuffer)
               return;
@@ -649,12 +686,8 @@ ScreenInit(int argc, char**argv)
               rfbScreen->frameBuffer = frameBufferTwo;
           }
 
-          /*
-            Mark modified rect in new framebuffer.
-            ScreenCaptureKit does not have something like CGDisplayStreamUpdateGetRects(),
-            so mark the whole framebuffer.
-           */
-          rfbMarkRectAsModified(rfbScreen, 0, 0, rfbScreen->width, rfbScreen->height);
+          /* The whole frame was copied, so the new front buffer is current; tell clients what changed. */
+          markFrameModified(frameInfo, CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer));
 
           /* Swapping framebuffers finished, reenable client reads. */
           iterator=rfbGetClientIterator(rfbScreen);
@@ -676,6 +709,7 @@ ScreenInit(int argc, char**argv)
           */
           fprintf(stderr, "Restarting screen capture in 1 second\n");
           dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+              fullUpdateNeeded = TRUE;
               [capturer startCapture];
           });
       }];
@@ -824,6 +858,7 @@ static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummar
 {
     if (flags & kCGDisplayBeginConfigurationFlag)
         return;
+    fullUpdateNeeded = TRUE;
     reapplyClientsActive();
     resendCursorShape();
     /* Once more after the capture has had time to restart. */

@@ -61,6 +61,12 @@
         // set max frame rate to 60 FPS
         config.minimumFrameInterval = CMTimeMake(1, 60);
         config.pixelFormat = kCVPixelFormatType_32BGRA;
+        /*
+          The fewest queued frames allowed (default 8): while a client's update is
+          being sent the frame handler waits, and a long queue then delivers
+          frames that are already stale.
+        */
+        config.queueDepth = 3;
 
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:(display) excludingWindows:(@[])];
         self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
