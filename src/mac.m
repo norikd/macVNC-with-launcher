@@ -43,6 +43,8 @@
 rfbScreenInfoPtr rfbScreen;
 /* Operation modes set by CLI options */
 rfbBool viewOnly = FALSE;
+rfbBool blankScreen = FALSE;
+rfbBool lockInput = FALSE;
 
 /* Two framebuffers. */
 void *frameBufferOne;
@@ -649,15 +651,120 @@ ScreenInit(int argc, char**argv)
 }
 
 
+/*
+  Screen blanking: while at least one client is connected, zero the display's
+  gamma so the local panel shows black. Gamma is applied at scan-out, after
+  composition, so captured frames are unaffected. macOS restores gamma when
+  the process exits, including on a crash or Ctrl-C.
+*/
+static pthread_mutex_t blankMutex = PTHREAD_MUTEX_INITIALIZER;
+static int connectedClients = 0;
+
+static void setScreenBlanked(rfbBool blanked)
+{
+    CGError err = blanked
+        ? CGSetDisplayTransferByFormula(displayID, 0, 0, 1, 0, 0, 1, 0, 0, 1)
+        : (CGDisplayRestoreColorSyncSettings(), kCGErrorSuccess);
+    if (err != kCGErrorSuccess)
+        fprintf(stderr, "Could not %s the screen (CGError %d)\n", blanked ? "blank" : "unblank", err);
+}
+
+/*
+  Local input lock: while at least one client is connected, event taps drop every
+  input event this process did not post itself, so the local keyboard, mouse and
+  trackpad do nothing while VNC clients' input still gets through. Two taps,
+  because neither place sees everything:
+  - a HID-level tap for pointer events, since dropping them any later still lets
+    the local cursor move;
+  - a session-level tap for keyboard events, which never reach the HID-level tap.
+  Keystrokes to an app holding Secure Event Input (a password field, Terminal's
+  Secure Keyboard Entry) bypass every tap, so they still get through.
+  The taps need the Accessibility and Input Monitoring permissions. If the main
+  thread stalls, the system disables the taps and local input returns; if the
+  process exits, the taps go with it.
+*/
+static CFMachPortRef localPointerTap, localKeyboardTap;
+static volatile rfbBool localInputLocked = FALSE;
+
+static CGEventRef localInputFilter(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon)
+{
+    if (type == kCGEventTapDisabledByTimeout) {
+        if (localInputLocked)
+            CGEventTapEnable(*(CFMachPortRef *)refcon, true);
+        return event;
+    }
+    if (type == kCGEventTapDisabledByUserInput)
+        return event;
+    /* Events this server posts on behalf of VNC clients carry our pid. */
+    if (CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == getpid())
+        return event;
+    return NULL;
+}
+
+static rfbBool addLocalInputTap(CFMachPortRef *tap, CGEventTapLocation location, CGEventMask mask)
+{
+    *tap = CGEventTapCreate(location, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, localInputFilter, tap);
+    if (!*tap)
+        return FALSE;
+    CGEventTapEnable(*tap, false);
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, *tap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CFRelease(source);
+    return TRUE;
+}
+
+static rfbBool localInputLockInit(void)
+{
+    const CGEventMask keyboardMask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+                                     CGEventMaskBit(kCGEventFlagsChanged);
+
+    /* Keyboard events reach a tap only with the Input Monitoring permission. */
+    if (!CGPreflightListenEventAccess()) {
+        CGRequestListenEventAccess();
+        fprintf(stderr, "-lockinput needs the Input Monitoring permission to block the local keyboard. Allow it in 'System Settings'->'Privacy & Security'->'Input Monitoring' for the app that started the server, then restart it.\n");
+        return FALSE;
+    }
+    if (!addLocalInputTap(&localPointerTap, kCGHIDEventTap, kCGEventMaskForAllEvents & ~keyboardMask) ||
+        !addLocalInputTap(&localKeyboardTap, kCGSessionEventTap, keyboardMask)) {
+        fprintf(stderr, "Could not create the event taps for -lockinput. Check if the program has been given permission to control your computer in 'System Settings'->'Privacy & Security'->'Accessibility'.\n");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void setLocalInputLocked(rfbBool locked)
+{
+    localInputLocked = locked;
+    CGEventTapEnable(localPointerTap, locked);
+    CGEventTapEnable(localKeyboardTap, locked);
+}
+
+/* Called with blankMutex held, when the first client arrives or the last one leaves. */
+static void setClientsActive(rfbBool active)
+{
+    if (blankScreen)
+        setScreenBlanked(active);
+    if (lockInput)
+        setLocalInputLocked(active);
+}
+
 void clientGone(rfbClientPtr cl)
 {
-    //TODO
+    pthread_mutex_lock(&blankMutex);
+    if (--connectedClients == 0)
+        setClientsActive(FALSE);
+    pthread_mutex_unlock(&blankMutex);
 }
 
 enum rfbNewClientAction newClient(rfbClientPtr cl)
 {
   cl->clientGoneHook = clientGone;
   cl->viewOnly = viewOnly;
+
+  pthread_mutex_lock(&blankMutex);
+  if (connectedClients++ == 0)
+      setClientsActive(TRUE);
+  pthread_mutex_unlock(&blankMutex);
 
   return(RFB_CLIENT_ACCEPT);
 }
@@ -669,10 +776,17 @@ int main(int argc,char *argv[])
   for(i=argc-1;i>0;i--)
     if(strcmp(argv[i],"-viewonly")==0) {
       viewOnly=TRUE;
+    } else if(strcmp(argv[i],"-blank")==0) {
+      blankScreen=TRUE;
+    } else if(strcmp(argv[i],"-lockinput")==0) {
+      lockInput=TRUE;
     } else if(strcmp(argv[i],"-display")==0) {
 	displayNumber = atoi(argv[i+1]);
     } else if(strcmp(argv[i],"-h") == 0 || strcmp(argv[i],"--help") == 0)  {
         fprintf(stderr, "-viewonly              Do not allow any input\n");
+        fprintf(stderr, "-blank                 Black out the local screen while a client is connected\n");
+        fprintf(stderr, "-lockinput             Ignore the local keyboard and mouse while a client is connected\n");
+        fprintf(stderr, "                       (except keystrokes to a password field or other secure input)\n");
         fprintf(stderr, "-display <index>       Only export specified display\n");
         rfbUsage();
         exit(EXIT_SUCCESS);
@@ -693,6 +807,9 @@ int main(int argc,char *argv[])
   if(!keyboardInit())
       exit(1);
 
+  if(lockInput && !localInputLockInit())
+      exit(1);
+
   if(!ScreenInit(argc,argv))
       exit(1);
   rfbScreen->newClientHook = newClient;
@@ -701,7 +818,10 @@ int main(int argc,char *argv[])
 
   /*
      The VNC machinery is in the background now and framebuffer updating happens on another thread as well.
+     The main thread only serves the local input lock's event tap, if there is one.
   */
+  if(lockInput)
+      CFRunLoopRun();
   while(1) {
       /* Nothing left to do on the main thread. */
       sleep(1);
@@ -716,5 +836,7 @@ void serverShutdown(rfbClientPtr cl)
 {
   rfbScreenCleanup(rfbScreen);
   dimmingShutdown();
+  if (blankScreen)
+      setScreenBlanked(FALSE);
   exit(0);
 }
