@@ -576,9 +576,24 @@ ScreenInit(int argc, char**argv)
 
           CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
 
-          memcpy(backBuffer,
-                 CVPixelBufferGetBaseAddress(pixelBuffer),
-                 CGDisplayPixelsWide(displayID) *  CGDisplayPixelsHigh(displayID) * 4);
+          /*
+            Pixel buffer rows are padded, so bytesPerRow is usually larger than width*4.
+            Copy row by row, and never more than the framebuffer holds.
+          */
+          const uint8_t *src = CVPixelBufferGetBaseAddress(pixelBuffer);
+          uint8_t *dst = backBuffer;
+          size_t srcStride = CVPixelBufferGetBytesPerRow(pixelBuffer);
+          size_t dstStride = (size_t)rfbScreen->paddedWidthInBytes;
+          size_t rows = MIN(CVPixelBufferGetHeight(pixelBuffer), (size_t)rfbScreen->height);
+          size_t rowBytes = MIN(CVPixelBufferGetWidth(pixelBuffer) * 4, dstStride);
+          static dispatch_once_t logGeometry;
+          dispatch_once(&logGeometry, ^{
+              fprintf(stderr, "Capture buffer %zux%zu, %zu bytes per row; framebuffer %dx%d, %zu bytes per row\n",
+                      CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer), srcStride,
+                      rfbScreen->width, rfbScreen->height, dstStride);
+          });
+          for (size_t y = 0; y < rows; y++)
+              memcpy(dst + y * dstStride, src + y * srcStride, rowBytes);
 
           CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
 
