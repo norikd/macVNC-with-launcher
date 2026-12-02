@@ -193,14 +193,28 @@ static NSTextField *note(NSString *text)
     if (_lockInputBox.state == NSControlStateValueOn)
         [args addObject:@"-lockinput"];
 
-    /* exec keeps the shell's pid, so the pid written here is the server's. */
+    /*
+      The server runs as a child so the script can record its pid and still exit 0
+      when it is stopped (Stop, Ctrl-C, or closing the window), which lets Terminal
+      close the window. If the server fails by itself its exit status is kept, so
+      the window stays open showing the error.
+    */
     NSString *script = [NSString stringWithFormat:@"#!/bin/sh\n"
                                                    "# Written by the macVNC app each time it starts the server.\n"
-                                                   "echo $$ > %@\n"
-                                                   "exec %@\n",
-                                                   shellQuote([self supportFile:@"server.pid"].path),
-                                                   [args componentsJoinedByString:@" "]];
-    NSURL *scriptURL = [self supportFile:@"start-server.command"];
+                                                   "%@ &\n"
+                                                   "pid=$!\n"
+                                                   "echo $pid > %@\n"
+                                                   "trap 'kill $pid 2>/dev/null' INT TERM HUP\n"
+                                                   "wait $pid; status=$?\n"
+                                                   "while kill -0 $pid 2>/dev/null; do wait $pid; status=$?; done\n"
+                                                   "case $status in 129|130|143) exit 0 ;; *) exit $status ;; esac\n",
+                                                   [args componentsJoinedByString:@" "],
+                                                   shellQuote([self supportFile:@"server.pid"].path)];
+    NSURL *scriptURL = [self supportFile:@"start-server.sh"];
+    if ([scriptURL.path rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location != NSNotFound) {
+        [self showError:[NSString stringWithFormat:@"Terminal cannot run a script whose path contains a space: %@", scriptURL.path]];
+        return;
+    }
     NSError *error = nil;
     if (![script writeToURL:scriptURL atomically:YES encoding:NSUTF8StringEncoding error:&error] ||
         ![NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @0700} ofItemAtPath:scriptURL.path error:&error]) {
@@ -208,8 +222,25 @@ static NSTextField *note(NSString *text)
         return;
     }
 
+    /*
+      A .terminal settings file runs the script in a new window that closes when it
+      exits cleanly, whatever the user's own profile does. Terminal splits its
+      command on spaces and ignores quotes, hence the space-free runtime folder.
+    */
+    NSDictionary *settings = @{@"type": @"Window Settings",
+                               @"name": @"macVNC server",
+                               @"CommandString": scriptURL.path,
+                               @"RunCommandAsShell": @YES,
+                               @"shellExitAction": @1, /* close if the shell exited cleanly */
+                               @"ProfileCurrentVersion": @2.07};
+    NSURL *settingsURL = [self supportFile:@"macVNC server.terminal"];
+    if (![settings writeToURL:settingsURL error:&error]) {
+        [self showError:error.localizedDescription];
+        return;
+    }
+
     NSURL *terminal = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.Terminal"];
-    [NSWorkspace.sharedWorkspace openURLs:@[scriptURL]
+    [NSWorkspace.sharedWorkspace openURLs:@[settingsURL]
                      withApplicationAtURL:terminal
                             configuration:[NSWorkspaceOpenConfiguration configuration]
                         completionHandler:^(NSRunningApplication *app, NSError *openError) {
@@ -336,8 +367,9 @@ static NSTextField *note(NSString *text)
 {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{PortKey: @5900}];
 
-    NSURL *appSupport = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    _supportDir = [appSupport URLByAppendingPathComponent:@"macVNC" isDirectory:YES];
+    /* Runtime files only (script, password file, pid); settings live in defaults and the Keychain.
+       The per-user temporary folder has no spaces in its path, which Terminal's command needs. */
+    _supportDir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"macVNC"] isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:_supportDir withIntermediateDirectories:YES
                                             attributes:@{NSFilePosixPermissions: @0700} error:NULL];
 
