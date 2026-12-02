@@ -11,6 +11,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <Security/Security.h>
+#include <rfb/rfbconfig.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <signal.h>
@@ -395,7 +396,19 @@ static NSTextField *note(NSString *text)
     _startButton = [NSButton buttonWithTitle:@"Start Server" target:self action:@selector(start:)];
     _startButton.keyEquivalent = @"\r";
     _stopButton = [NSButton buttonWithTitle:@"Stop Server" target:self action:@selector(stop:)];
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[_stopButton, _startButton]];
+    /* Footer: version on the left, buttons on the right. The bundle version is the git commit. */
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *version = info[@"CFBundleShortVersionString"] ?: @"";
+    NSString *commit = info[@"CFBundleVersion"];
+    if (commit.length)
+        version = [NSString stringWithFormat:@"%@ (%@)", version, commit];
+    NSTextField *versionLabel = note([NSString stringWithFormat:@"macVNC %@ · LibVNCServer %s",
+                                      version, LIBVNCSERVER_PACKAGE_VERSION]);
+    versionLabel.selectable = YES;
+    NSStackView *buttons = [NSStackView new];
+    [buttons addView:versionLabel inGravity:NSStackViewGravityLeading];
+    [buttons addView:_stopButton inGravity:NSStackViewGravityTrailing];
+    [buttons addView:_startButton inGravity:NSStackViewGravityTrailing];
 
     NSTextField *permissions = note(@"The server runs in a Terminal window, using Terminal's permissions in System Settings → "
                                     "Privacy & Security: Screen Recording always; Accessibility unless View only; "
@@ -409,6 +422,7 @@ static NSTextField *note(NSString *text)
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 24;
     [stack setCustomSpacing:28 afterView:permissions];
+    [buttons.leadingAnchor constraintEqualToAnchor:stack.leadingAnchor].active = YES;
     [buttons.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor].active = YES;
 
     /* Pin the stack inside a plain view with the margin on every side, and size the

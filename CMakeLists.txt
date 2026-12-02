@@ -61,6 +61,17 @@ set(MACOSX_BUNDLE_GUI_IDENTIFIER net.christianbeier.macVNC)
 set(MACOSX_BUNDLE_BUNDLE_NAME ${PROJECT_NAME})
 set(MACOSX_BUNDLE_COPYRIGHT "© 2024 Christian Beier (macvnc@christianbeier.net)")
 set(MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+# The bundle version is the git commit, shown in the window's footer. CMake re-runs
+# after every commit or checkout (they append to .git/logs/HEAD) to keep it current.
+set(MACOSX_BUNDLE_BUNDLE_VERSION "")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
+  execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short=8 HEAD
+                  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                  OUTPUT_VARIABLE MACOSX_BUNDLE_BUNDLE_VERSION
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
+endif()
 set(MACOSX_BUNDLE_ICON_FILE icon.icns)
 set_source_files_properties(src/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
