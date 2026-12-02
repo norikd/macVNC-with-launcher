@@ -556,8 +556,14 @@ ScreenInit(int argc, char**argv)
   /* front buffer */
   rfbScreen->frameBuffer = frameBufferTwo;
 
-  /* we already capture the cursor in the framebuffer */
-  rfbScreen->cursor = NULL;
+  /*
+    The real cursor is already captured in the framebuffer. Send clients a
+    1x1 fully transparent cursor shape so they hide their local pointer over
+    the remote display instead of drawing a second cursor on top of it.
+  */
+  static char invisibleCursor[] = " ";
+  static char invisibleMask[] = " ";
+  rfbSetCursor(rfbScreen, rfbMakeXCursor(1, 1, invisibleCursor, invisibleMask));
 
   rfbScreen->ptrAddEvent = PtrAddEvent;
   rfbScreen->kbdAddEvent = KbdAddEvent;
