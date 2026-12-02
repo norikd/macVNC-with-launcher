@@ -26,6 +26,7 @@ static NSString *const PortKey = @"port";
 static NSString *const ViewOnlyKey = @"viewOnly";
 static NSString *const BlankKey = @"blankScreen";
 static NSString *const LockInputKey = @"lockInput";
+static NSString *const LockOnDisconnectKey = @"lockOnDisconnect";
 static NSString *const ColoursKey = @"colors";
 static NSString *const EncodingKey = @"encoding";
 static NSString *const CompressionKey = @"compressLevel";
@@ -115,7 +116,7 @@ static NSTextField *note(NSString *text)
     NSWindow *_window;
     NSTextField *_portField;
     NSSecureTextField *_passwordField;
-    NSButton *_viewOnlyBox, *_blankBox, *_lockInputBox;
+    NSButton *_viewOnlyBox, *_blankBox, *_lockInputBox, *_lockOnDisconnectBox;
     NSPopUpButton *_coloursPopUp, *_encodingPopUp, *_compressionPopUp, *_jpegQualityPopUp;
     NSTextField *_statusLabel;
     NSButton *_startButton, *_stopButton;
@@ -163,6 +164,7 @@ static NSTextField *note(NSString *text)
     [defaults setBool:_viewOnlyBox.state == NSControlStateValueOn forKey:ViewOnlyKey];
     [defaults setBool:_blankBox.state == NSControlStateValueOn forKey:BlankKey];
     [defaults setBool:_lockInputBox.state == NSControlStateValueOn forKey:LockInputKey];
+    [defaults setBool:_lockOnDisconnectBox.state == NSControlStateValueOn forKey:LockOnDisconnectKey];
     [defaults setObject:selectedValue(_coloursPopUp) forKey:ColoursKey];
     [defaults setObject:selectedValue(_encodingPopUp) forKey:EncodingKey];
     [defaults setObject:selectedValue(_compressionPopUp) forKey:CompressionKey];
@@ -219,6 +221,8 @@ static NSTextField *note(NSString *text)
         [args addObject:@"-blank"];
     if (_lockInputBox.state == NSControlStateValueOn)
         [args addObject:@"-lockinput"];
+    if (_lockOnDisconnectBox.state == NSControlStateValueOn)
+        [args addObject:@"-lockondisconnect"];
     /* The values are fixed strings from the dropdowns, never user text, so no quoting. */
     if (selectedValue(_coloursPopUp).length)
         [args addObjectsFromArray:@[@"-colors", selectedValue(_coloursPopUp)]];
@@ -340,6 +344,8 @@ static NSTextField *note(NSString *text)
     _viewOnlyBox.state = [defaults boolForKey:ViewOnlyKey] ? NSControlStateValueOn : NSControlStateValueOff;
     _blankBox.state = [defaults boolForKey:BlankKey] ? NSControlStateValueOn : NSControlStateValueOff;
     _lockInputBox.state = [defaults boolForKey:LockInputKey] ? NSControlStateValueOn : NSControlStateValueOff;
+    _lockOnDisconnectBox = [NSButton checkboxWithTitle:@"Lock this Mac when the last client disconnects" target:nil action:nil];
+    _lockOnDisconnectBox.state = [defaults boolForKey:LockOnDisconnectKey] ? NSControlStateValueOn : NSControlStateValueOff;
 
     _coloursPopUp = popUp(@[@[@"Millions (full colour)", @""],
                             @[@"Thousands", @"thousands"],
@@ -369,6 +375,7 @@ static NSTextField *note(NSString *text)
         @[label(@"Options:"), _viewOnlyBox],
         @[none, _blankBox],
         @[none, _lockInputBox],
+        @[none, _lockOnDisconnectBox],
         @[label(@"Colours:"), _coloursPopUp],
         @[label(@"Encoding:"), _encodingPopUp],
         @[label(@"Compression:"), _compressionPopUp],
@@ -381,9 +388,9 @@ static NSTextField *note(NSString *text)
     grid.columnSpacing = 12;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
     [grid rowAtIndex:2].topPadding = -4;
-    [grid rowAtIndex:6].topPadding = 8;   /* picture options, a group of their own */
-    [grid rowAtIndex:10].topPadding = -4;
-    [[grid cellAtColumnIndex:1 rowIndex:10].contentView.widthAnchor constraintEqualToConstant:380].active = YES;
+    [grid rowAtIndex:7].topPadding = 8;   /* picture options, a group of their own */
+    [grid rowAtIndex:11].topPadding = -4;
+    [[grid cellAtColumnIndex:1 rowIndex:11].contentView.widthAnchor constraintEqualToConstant:380].active = YES;
 
     _startButton = [NSButton buttonWithTitle:@"Start Server" target:self action:@selector(start:)];
     _startButton.keyEquivalent = @"\r";

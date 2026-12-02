@@ -59,6 +59,7 @@ You can do so via the `-passwd` commandline argument, or `-rfbauth <file>` to ke
 While a client is connected, `-blank` blacks out the local screen and `-lockinput` ignores the
 local keyboard and mouse. Keystrokes to an app holding secure input, such as Terminal or a
 password field, still get through.
+`-lockondisconnect` locks the screen when the last client disconnects.
 
 In VNC the client picks the encoding and colour format, so the picture options override only
 what any client can still decode:

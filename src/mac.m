@@ -35,6 +35,7 @@
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <dlfcn.h>
 #include <stdlib.h>
 
 #import "ScreenCapturer.h"
@@ -45,6 +46,7 @@ rfbScreenInfoPtr rfbScreen;
 rfbBool viewOnly = FALSE;
 rfbBool blankScreen = FALSE;
 rfbBool lockInput = FALSE;
+rfbBool lockOnDisconnect = FALSE;
 
 /* Two framebuffers. */
 void *frameBufferOne;
@@ -929,11 +931,49 @@ static int levelArgument(const char *option, const char *value)
     return (int)level;
 }
 
+/*
+  Lock the screen at once, whatever the "require password after sleep" delay:
+  macOS's own lock call from the private login framework, which the Lock Screen
+  menu item uses, or else its Control-Command-Q shortcut.
+*/
+static void lockScreen(void)
+{
+    static int (*lockScreenImmediate)(void);
+    static dispatch_once_t lookup;
+    dispatch_once(&lookup, ^{
+        void *login = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY);
+        if (login)
+            lockScreenImmediate = (int (*)(void))dlsym(login, "SACLockScreenImmediate");
+    });
+    if (lockScreenImmediate) {
+        lockScreenImmediate();
+        return;
+    }
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef key = CGEventCreateKeyboardEvent(eventSource, kVK_ANSI_Q, down);
+        CGEventSetFlags(key, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+        CGEventPost(kCGSessionEventTap, key);
+        CFRelease(key);
+    }
+}
+
 void clientGone(rfbClientPtr cl)
 {
     pthread_mutex_lock(&blankMutex);
-    if (--connectedClients == 0)
-        setClientsActive(FALSE);
+    if (--connectedClients == 0) {
+        if (lockOnDisconnect) {
+            lockScreen();
+            /* Keep the screen black and local input locked until the lock screen is up. */
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                pthread_mutex_lock(&blankMutex);
+                if (connectedClients == 0)
+                    setClientsActive(FALSE);
+                pthread_mutex_unlock(&blankMutex);
+            });
+        } else {
+            setClientsActive(FALSE);
+        }
+    }
     pthread_mutex_unlock(&blankMutex);
 }
 
@@ -961,6 +1001,8 @@ int main(int argc,char *argv[])
       blankScreen=TRUE;
     } else if(strcmp(argv[i],"-lockinput")==0) {
       lockInput=TRUE;
+    } else if(strcmp(argv[i],"-lockondisconnect")==0) {
+      lockOnDisconnect=TRUE;
     } else if(strcmp(argv[i],"-colors")==0) {
       const char *colours = i + 1 < argc ? argv[i+1] : "";
       if(strcmp(colours,"millions")==0)
@@ -986,6 +1028,7 @@ int main(int argc,char *argv[])
         fprintf(stderr, "-blank                 Black out the local screen while a client is connected\n");
         fprintf(stderr, "-lockinput             Ignore the local keyboard and mouse while a client is connected\n");
         fprintf(stderr, "                       (except keystrokes to a password field or other secure input)\n");
+        fprintf(stderr, "-lockondisconnect      Lock the screen when the last client disconnects\n");
         fprintf(stderr, "-display <index>       Only export specified display\n");
         fprintf(stderr, "-colors <depth>        millions (default), thousands or 256: fewer colours, less data\n");
         fprintf(stderr, "-compresslevel <0-9>   Zlib and Tight compression level, instead of the client's\n");
