@@ -23,41 +23,51 @@ find_library(SCREEN_CAPTURE_KIT ScreenCaptureKit REQUIRED)
 find_library(CORE_MEDIA CoreMedia)
 find_library(CORE_VIDEO CoreVideo)
 find_library(FOUNDATION Foundation)
+find_library(APPKIT AppKit REQUIRED)
+find_library(SECURITY Security REQUIRED)
+
+set(APP ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.app)
 
 #
-# Sources
+# The server: a plain command-line executable inside the app bundle. It is run
+# from Terminal, by hand or by the launcher, so that Terminal's privacy
+# permissions apply to it.
 #
-set(SOURCE_FILES
+set(SERVER_SOURCES
     src/ScreenCapturer.h
     src/ScreenCapturer.m
     src/mac.m
-    src/icon.icns
 )
-
-#
-# Build bundle
-#
-set(MACOSX_BUNDLE_COPYRIGHT "© 2024 Christian Beier (macvnc@christianbeier.net)")
-set(MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
-set(MACOSX_BUNDLE_ICON_FILE icon.icns)
-set_source_files_properties(src/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-
-add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${SOURCE_FILES})
-# CMake's default template plus LSUIElement: a server with no UI never finishes
-# launching as a regular app, so without it its Dock icon bounces forever.
-set_target_properties(${PROJECT_NAME} PROPERTIES
-    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/src/Info.plist.in)
-
-target_link_libraries(${PROJECT_NAME} LibVNCServer::vncserver ${CMAKE_THREAD_LIBS_INIT} ${CARBON_LIBRARY} ${IOKIT_LIBRARY}
+add_executable(macvnc-server ${SERVER_SOURCES})
+set_target_properties(macvnc-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${APP}/Contents/Helpers)
+target_link_libraries(macvnc-server LibVNCServer::vncserver ${CMAKE_THREAD_LIBS_INIT} ${CARBON_LIBRARY} ${IOKIT_LIBRARY}
   ${SCREEN_CAPTURE_KIT}
   ${CORE_MEDIA}
   ${CORE_VIDEO}
   ${FOUNDATION})
 
 #
+# The clickable app: a settings window that starts the server in Terminal.
+#
+set(LAUNCHER_SOURCES
+    src/launcher/main.m
+    src/icon.icns
+)
+set(MACOSX_BUNDLE_GUI_IDENTIFIER net.christianbeier.macVNC)
+set(MACOSX_BUNDLE_BUNDLE_NAME ${PROJECT_NAME})
+set(MACOSX_BUNDLE_COPYRIGHT "© 2024 Christian Beier (macvnc@christianbeier.net)")
+set(MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+set(MACOSX_BUNDLE_ICON_FILE icon.icns)
+set_source_files_properties(src/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+
+add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${LAUNCHER_SOURCES})
+target_compile_options(${PROJECT_NAME} PRIVATE -fobjc-arc)
+target_link_libraries(${PROJECT_NAME} LibVNCServer::vncserver ${APPKIT} ${SECURITY} ${FOUNDATION})
+add_dependencies(${PROJECT_NAME} macvnc-server)
+
+#
 # Install, i.e. finalise bundle
 #
-set(APP ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.app)  # paths to executables
 set(DIRS "")   # directories to search for prerequisites
 INSTALL(CODE "
 set(BU_CHMOD_BUNDLE_ITEMS ON) # as per https://cmake.org/Bug/view.php?id=13833

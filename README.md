@@ -31,17 +31,34 @@ macVNC uses CMake, thus after installing build dependencies it's:
 
 # Running
 
-As you might have Apple's Remote Desktop Server already running (which occupies port 5900),
-you can run macVNC via
+## From the app
 
-    ./macVNC.app/Contents/MacOS/macVNC -rfbport 5901
+Open `macVNC.app`. Its window holds the port, the password (kept in your Keychain) and the
+options; they are remembered between runs. **Start Server** opens the server in a Terminal
+window, and **Stop Server** ends it.
+
+The server always runs in Terminal, so the privacy permissions belong to Terminal, not
+macVNC: in 'System Settings'->'Privacy & Security', allow Terminal under Screen Recording,
+under Accessibility unless you use View only, and under Input Monitoring to lock the
+local keyboard.
+
+## From Terminal
+
+The server itself is `macVNC.app/Contents/Helpers/macvnc-server`. As you might have Apple's
+Remote Desktop Server already running (which occupies port 5900), you can run it via
+
+    ./macVNC.app/Contents/Helpers/macvnc-server -rfbport 5901
 
 In its default setup, macVNC does mouse and keyboard input. For this, it needs certain system permissions.
-It tells you on first run if these are missing; you can set up permissions via 'System Preferences'->'Security & Privacy'->'Privacy'->'Accessibility'.
+It tells you on first run if these are missing; you can set up permissions via 'System Settings'->'Privacy & Security'->'Accessibility'.
 Note that if launched from Terminal, the entry shown will be 'Terminal', not 'macVNC'.
 
 Note that setting a password is mandatory in case you want to access the server using MacOS's built-in Screen Sharing app.
-You can do so via the `-passwd` commandline argument.
+You can do so via the `-passwd` commandline argument, or `-rfbauth <file>` to keep it off the command line.
+
+While a client is connected, `-blank` blacks out the local screen and `-lockinput` ignores the
+local keyboard and mouse. Keystrokes to an app holding secure input, such as Terminal or a
+password field, still get through.
 
 # License
 
