@@ -1,19 +1,28 @@
-[![CI](https://github.com/LibVNC/macVNC/actions/workflows/ci.yml/badge.svg)](https://github.com/LibVNC/macVNC/actions/workflows/ci.yml)
-
 # About
 
-macVNC is a simple command-line VNC server for macOS.
+macVNC is a simple VNC server for macOS, with a small app to configure and start it.
+
+![The macVNC window](docs/launcher.png)
 
 It is [based on the macOS server example from LibVNCServer](https://github.com/LibVNC/libvncserver/commits/6e5f96e3ea53bf85cec7d985b120daf1c91ce0d9/examples/mac.c?browsing_rename_history=true&new_path=examples/server/mac.c&original_branch=master)
 which in turn is based on OSXvnc by Dan McGuirk which again is based on the original VNC
 GPL dump by AT&T Cambridge.
 
+This is a fork of [LibVNC/macVNC](https://github.com/LibVNC/macVNC). Its changes are on the
+`macos-fixes` branch and are listed [below](#changes-in-this-fork).
+
 ## Features
 
 * Fully multi-threaded.
 * Double-buffering for framebuffer updates.
-* Mouse and keyboard input.
+* Mouse and keyboard input, including Command shortcuts such as Cmd-C and Cmd-V.
 * Multi-monitor support.
+* A settings window that starts and stops the server, with the password kept in the Keychain.
+* Clipboard sharing in both directions.
+* Privacy while a client is connected: black out the local screen, lock the local keyboard
+  and mouse, and lock the Mac when the last client disconnects.
+* Picture options for slow or fast networks: colour depth, compression and JPEG quality.
+* Only changed screen areas are sent, so latency stays close to Apple's Screen Sharing.
 
 # Building
 
@@ -29,18 +38,26 @@ macVNC uses CMake, thus after installing build dependencies it's:
     cmake --build .
     cmake --install .
 
+The build type defaults to Release. `cmake --install .` bundles the LibVNCServer libraries into
+`macVNC.app` and signs it ad hoc. The window's footer shows the version and the git commit it was
+built from, so put that line in bug reports.
+
 # Running
 
 ## From the app
 
 Open `macVNC.app`. Its window holds the port, the password (kept in your Keychain) and the
 options; they are remembered between runs. **Start Server** opens the server in a Terminal
-window, and **Stop Server** ends it.
+window, minimised, and **Stop Server** ends it and closes that window. Quitting the app leaves
+a running server alone.
 
 The server always runs in Terminal, so the privacy permissions belong to Terminal, not
 macVNC: in 'System Settings'->'Privacy & Security', allow Terminal under Screen Recording,
 under Accessibility unless you use View only, and under Input Monitoring to lock the
 local keyboard.
+
+An app downloaded from the internet is unsigned, so the first time open it with right-click ->
+**Open**. macOS may also ask whether to accept incoming network connections; allow them.
 
 ## From Terminal
 
@@ -55,15 +72,25 @@ Note that if launched from Terminal, the entry shown will be 'Terminal', not 'ma
 
 Note that setting a password is mandatory in case you want to access the server using MacOS's built-in Screen Sharing app.
 You can do so via the `-passwd` commandline argument, or `-rfbauth <file>` to keep it off the command line.
+Run `macvnc-server -h` for every option.
+
+### Privacy
 
 While a client is connected, `-blank` blacks out the local screen and `-lockinput` ignores the
 local keyboard and mouse. Keystrokes to an app holding secure input, such as Terminal or a
-password field, still get through.
+password field, still get through. Both stay in force when a client changes the display
+resolution.
+
 `-lockondisconnect` locks the screen when the last client disconnects.
+
+### Clipboard
 
 The clipboard is shared both ways as text, as UTF-8 with clients that support the Extended
 Clipboard extension and Latin-1 otherwise. Items a password manager marks as concealed or
-transient are not sent to clients.
+transient are not sent to clients. Apple's Screen Sharing app may not exchange the clipboard
+with a standard VNC server; other viewers such as TigerVNC or RealVNC do.
+
+### Picture options
 
 In VNC the client picks the encoding and colour format, so the picture options override only
 what any client can still decode:
@@ -74,10 +101,29 @@ what any client can still decode:
 * `-jpegquality <0-9>` sets the Tight JPEG quality, for clients that already use JPEG.
 * `-rawencoding` sends uncompressed Raw, which every client supports, for fast networks.
 
+# Changes in this fork
+
+Compared with [LibVNC/macVNC](https://github.com/LibVNC/macVNC):
+
+* **App.** A settings window (port, Keychain password, options, version footer) that runs the
+  server in Terminal, so Terminal's privacy permissions apply. It stays out of the Dock and
+  has a new icon.
+* **Fixes.**
+  * Captured frames are copied row by row, which fixes a crash and skewed pictures on displays
+    whose row stride is wider than the picture.
+  * Clients get an invisible cursor shape, so there is no second cursor beside the one in the
+    picture.
+  * Command shortcuts from clients work, since modifier keys are tracked and set on every
+    event.
+  * The bundle is re-signed after its libraries are bundled; arm64 refused to load it otherwise.
+* **Privacy.** `-blank`, `-lockinput` and `-lockondisconnect`. Blanking, the input lock and the
+  hidden cursor survive a display resolution change made from the client.
+* **Speed.** Only the screen areas ScreenCaptureKit reports as changed are sent, and the capture
+  queue is kept short, so frames are not stale. Builds are optimised by default.
+* **Picture options.** `-colors`, `-compresslevel`, `-jpegquality` and `-rawencoding`, also as
+  dropdowns in the app.
+* **Clipboard** sharing in both directions.
+
 # License
 
 As its predecessors, macVNC is licensed under the GPL version 2. See [COPYING](COPYING) for more information.
-
-
-
-
