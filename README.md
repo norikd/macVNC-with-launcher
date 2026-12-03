@@ -1,3 +1,5 @@
+[![CI](https://github.com/LibVNC/macVNC/actions/workflows/ci.yml/badge.svg)](https://github.com/LibVNC/macVNC/actions/workflows/ci.yml)
+
 # About
 
 macVNC is a simple VNC server for macOS, with a small app to configure and start it.
@@ -7,9 +9,6 @@ macVNC is a simple VNC server for macOS, with a small app to configure and start
 It is [based on the macOS server example from LibVNCServer](https://github.com/LibVNC/libvncserver/commits/6e5f96e3ea53bf85cec7d985b120daf1c91ce0d9/examples/mac.c?browsing_rename_history=true&new_path=examples/server/mac.c&original_branch=master)
 which in turn is based on OSXvnc by Dan McGuirk which again is based on the original VNC
 GPL dump by AT&T Cambridge.
-
-This is a fork of [LibVNC/macVNC](https://github.com/LibVNC/macVNC). Its changes are on the
-`launcher` branch and are listed [below](#changes-in-this-fork).
 
 ## Features
 
@@ -100,29 +99,6 @@ what any client can still decode:
 * `-compresslevel <0-9>` sets the Zlib and Tight compression level.
 * `-jpegquality <0-9>` sets the Tight JPEG quality, for clients that already use JPEG.
 * `-rawencoding` sends uncompressed Raw, which every client supports, for fast networks.
-
-# Changes in this fork
-
-Compared with [LibVNC/macVNC](https://github.com/LibVNC/macVNC):
-
-* **App.** A settings window (port, Keychain password, options, version footer) that runs the
-  server in Terminal, so Terminal's privacy permissions apply. It stays out of the Dock and
-  has a new icon.
-* **Fixes.**
-  * Captured frames are copied row by row, which fixes a crash and skewed pictures on displays
-    whose row stride is wider than the picture.
-  * Clients get an invisible cursor shape, so there is no second cursor beside the one in the
-    picture.
-  * Command shortcuts from clients work, since modifier keys are tracked and set on every
-    event.
-  * The bundle is re-signed after its libraries are bundled; arm64 refused to load it otherwise.
-* **Privacy.** `-blank`, `-lockinput` and `-lockondisconnect`. Blanking, the input lock and the
-  hidden cursor survive a display resolution change made from the client.
-* **Speed.** Only the screen areas ScreenCaptureKit reports as changed are sent, and the capture
-  queue is kept short, so frames are not stale. Builds are optimised by default.
-* **Picture options.** `-colors`, `-compresslevel`, `-jpegquality` and `-rawencoding`, also as
-  dropdowns in the app.
-* **Clipboard** sharing in both directions.
 
 # License
 
