@@ -9,7 +9,7 @@ which in turn is based on OSXvnc by Dan McGuirk which again is based on the orig
 GPL dump by AT&T Cambridge.
 
 This is a fork of [LibVNC/macVNC](https://github.com/LibVNC/macVNC). Its changes are on the
-`macos-fixes` branch and are listed [below](#changes-in-this-fork).
+`launcher` branch and are listed [below](#changes-in-this-fork).
 
 ## Features
 
