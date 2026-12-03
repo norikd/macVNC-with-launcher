@@ -29,6 +29,7 @@
 
 #include <Carbon/Carbon.h>
 #include <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <AppKit/AppKit.h>
 #include <rfb/rfb.h>
 #include <rfb/keysym.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -900,6 +901,69 @@ static void clientsActiveWatchdog(CFRunLoopTimerRef timer, void *info)
     reapplyClientsActive();
 }
 
+/*
+  Clipboard sharing. The pasteboard is only touched on the main thread: text from a client is
+  written there, and a timer there forwards local copies to the clients. lastPasteboardChange
+  is the change count we last wrote or sent, so neither side echoes the other's text back.
+*/
+static NSInteger lastPasteboardChange;
+
+static void setPasteboardText(NSString *text)
+{
+    if (text == nil)
+        return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        [pasteboard clearContents];
+        [pasteboard setString:text forType:NSPasteboardTypeString];
+        lastPasteboardChange = pasteboard.changeCount;
+    });
+}
+
+static void clientCutText(char *str, int len, rfbClientPtr cl)
+{
+    /* Not ARC: this client thread has no autorelease pool, and the block retains the string. */
+    NSString *text = [[NSString alloc] initWithBytes:str length:len encoding:NSISOLatin1StringEncoding];
+    setPasteboardText(text);
+    [text release];
+}
+
+static void clientCutTextUTF8(char *str, int len, rfbClientPtr cl)
+{
+    /* Not ARC: this client thread has no autorelease pool, and the block retains the string. */
+    NSString *text = [[NSString alloc] initWithBytes:str length:len encoding:NSUTF8StringEncoding];
+    setPasteboardText(text);
+    [text release];
+}
+
+static void pasteboardWatch(CFRunLoopTimerRef timer, void *info)
+{
+    @autoreleasepool {
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        NSInteger change = pasteboard.changeCount;
+        if (change == lastPasteboardChange)
+            return;
+        lastPasteboardChange = change;
+        if (connectedClients == 0)
+            return;
+        /* Password managers mark secrets so that clipboard tools leave them alone (nspasteboard.org). */
+        NSArray<NSPasteboardType> *types = pasteboard.types;
+        if ([types containsObject:@"org.nspasteboard.ConcealedType"] || [types containsObject:@"org.nspasteboard.TransientType"])
+            return;
+        NSString *text = [pasteboard stringForType:NSPasteboardTypeString];
+        if (text.length == 0)
+            return;
+        NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *latin1 = [text dataUsingEncoding:NSISOLatin1StringEncoding allowLossyConversion:YES];
+#ifdef LIBVNCSERVER_HAVE_LIBZ
+        /* UTF-8 to clients with the Extended Clipboard extension, Latin-1 to the rest. */
+        rfbSendServerCutTextUTF8(rfbScreen, (char *)utf8.bytes, (int)utf8.length, (char *)latin1.bytes, (int)latin1.length);
+#else
+        rfbSendServerCutText(rfbScreen, (char *)latin1.bytes, (int)latin1.length);
+#endif
+    }
+}
+
 /* Called before every framebuffer update, so it wins over what the client last asked for. */
 static void applyPictureOptions(rfbClientPtr cl)
 {
@@ -1059,6 +1123,8 @@ int main(int argc,char *argv[])
   if(!ScreenInit(argc,argv))
       exit(1);
   rfbScreen->newClientHook = newClient;
+  rfbScreen->setXCutText = clientCutText;
+  rfbScreen->setXCutTextUTF8 = clientCutTextUTF8;
   if(rawEncoding || compressLevel >= 0 || jpegQuality >= 0)
       rfbScreen->displayHook = applyPictureOptions;
 
@@ -1067,12 +1133,16 @@ int main(int argc,char *argv[])
   /*
      The VNC machinery is in the background now and framebuffer updating happens on another thread as well.
      The main thread serves the local input lock's event taps, capture restarts and the watchdog that keeps
-     -blank and -lockinput in force across display reconfigurations.
+     -blank and -lockinput in force across display reconfigurations, and shares the clipboard.
   */
   CGDisplayRegisterReconfigurationCallback(displayReconfigured, NULL);
   CFRunLoopTimerRef watchdog = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 1, 1, 0, 0,
                                                     clientsActiveWatchdog, NULL);
   CFRunLoopAddTimer(CFRunLoopGetMain(), watchdog, kCFRunLoopCommonModes);
+  lastPasteboardChange = [NSPasteboard generalPasteboard].changeCount;
+  CFRunLoopTimerRef clipboard = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.5, 0.5, 0, 0,
+                                                     pasteboardWatch, NULL);
+  CFRunLoopAddTimer(CFRunLoopGetMain(), clipboard, kCFRunLoopCommonModes);
   while(1)
       CFRunLoopRun();
 

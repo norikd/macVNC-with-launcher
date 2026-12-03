@@ -48,7 +48,8 @@ target_link_libraries(macvnc-server LibVNCServer::vncserver ${CMAKE_THREAD_LIBS_
   ${SCREEN_CAPTURE_KIT}
   ${CORE_MEDIA}
   ${CORE_VIDEO}
-  ${FOUNDATION})
+  ${FOUNDATION}
+  ${APPKIT})
 
 #
 # The clickable app: a settings window that starts the server in Terminal.

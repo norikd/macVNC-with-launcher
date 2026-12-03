@@ -61,6 +61,10 @@ local keyboard and mouse. Keystrokes to an app holding secure input, such as Ter
 password field, still get through.
 `-lockondisconnect` locks the screen when the last client disconnects.
 
+The clipboard is shared both ways as text, as UTF-8 with clients that support the Extended
+Clipboard extension and Latin-1 otherwise. Items a password manager marks as concealed or
+transient are not sent to clients.
+
 In VNC the client picks the encoding and colour format, so the picture options override only
 what any client can still decode:
 
