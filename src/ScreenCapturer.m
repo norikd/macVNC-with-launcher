@@ -34,9 +34,15 @@
             return;
         }
 
-        SCDisplay *display = content.displays[[content.displays indexOfObjectPassingTest:^BOOL(SCDisplay *_Nonnull d, NSUInteger idx, BOOL *_Nonnull stop) {
+        /*
+          The display can be missing from the list for a moment, such as while it
+          sleeps, the screen locks or it is reconfigured. Indexing with NSNotFound
+          would throw and abort the server, so report it and let the caller retry.
+        */
+        NSUInteger index = [content.displays indexOfObjectPassingTest:^BOOL(SCDisplay *_Nonnull d, NSUInteger idx, BOOL *_Nonnull stop) {
                     return d.displayID == self.displayID;
-                }]];
+                }];
+        SCDisplay *display = index == NSNotFound ? nil : content.displays[index];
 
         if (!display) {
             NSError *noDisplayError = [NSError errorWithDomain:@"ScreenCapturerErrorDomain"
