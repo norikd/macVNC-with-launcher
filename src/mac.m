@@ -235,6 +235,17 @@ static rfbBool trackModifier(rfbKeySym keySym, rfbBool down)
     }
 }
 
+/*
+  Keys the server holds down, by the keysym that pressed them. A key is released with the
+  keycode that pressed it: a client can send the release under another Shift state (Shift
+  let go before the letter), where the keysym maps to another keycode or to none at all,
+  and the pressed key would otherwise stay down on the Mac.
+*/
+typedef struct { rfbKeySym keySym; CGKeyCode keyCode; UniChar unicode; } HeldKey;
+static HeldKey heldKeys[32];
+static int heldKeyCount;
+static pthread_mutex_t keyMutex = PTHREAD_MUTEX_INITIALIZER;
+
 static CGEventFlags modifierFlags(void)
 {
     return (isShiftDown ? kCGEventFlagMaskShift : 0) |
@@ -405,53 +416,11 @@ void serverShutdown(rfbClientPtr cl);
   in order to allow for keyboard combos with other modifiers.
   As a last resort, the incoming keysym is simply used as a Unicode value. This way MacOS does not support any modifiers though.
 */
-void
-KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
+static void postKey(CGKeyCode keyCode, UniChar unicode, rfbBool down)
 {
-    int i;
-    CGKeyCode keyCode = -1;
-    CGEventRef keyboardEvent;
-    int specialKeyFound = 0;
-
-    undim();
-
-    /* look for special key */
-    for (i = 0; i < (sizeof(specialKeyMap) / sizeof(int)); i += 2) {
-        if (specialKeyMap[i] == keySym) {
-            keyCode = specialKeyMap[i+1];
-            specialKeyFound = 1;
-            break;
-        }
-    }
-
-    if(specialKeyFound) {
-	/* keycode for special key found */
-	keyboardEvent = CGEventCreateKeyboardEvent(eventSource, keyCode, down);
-	trackModifier(keySym, down);
-
-    } else {
-	/* look for char key */
-	size_t keyCodeFromDict;
-	CFStringRef charStr = CFStringCreateWithCharacters(kCFAllocatorDefault, (UniChar*)&keySym, 1);
-	CFMutableDictionaryRef keyMap = charKeyMap;
-	if(isShiftDown && !isAltGrDown)
-	    keyMap = charShiftKeyMap;
-	if(!isShiftDown && isAltGrDown)
-	    keyMap = charAltGrKeyMap;
-	if(isShiftDown && isAltGrDown)
-	    keyMap = charShiftAltGrKeyMap;
-
-	if (CFDictionaryGetValueIfPresent(keyMap, charStr, (const void **)&keyCodeFromDict)) {
-	    /* keycode for ASCII key found */
-	    keyboardEvent = CGEventCreateKeyboardEvent(eventSource, keyCodeFromDict, down);
-	} else {
-	    /* last resort: use the symbol's utf-16 value, does not support modifiers though */
-	    keyboardEvent = CGEventCreateKeyboardEvent(eventSource, 0, down);
-	    CGEventKeyboardSetUnicodeString(keyboardEvent, 1, (UniChar*)&keySym);
-        }
-
-	CFRelease(charStr);
-    }
+    CGEventRef keyboardEvent = CGEventCreateKeyboardEvent(eventSource, keyCode, down);
+    if (unicode)
+        CGEventKeyboardSetUnicodeString(keyboardEvent, 1, &unicode);
 
     /*
       Set the modifier flags explicitly from the client's key state: the private event
@@ -463,6 +432,87 @@ KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
 
     CGEventPost(kCGSessionEventTap, keyboardEvent);
     CFRelease(keyboardEvent);
+}
+
+void
+KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
+{
+    int i;
+    CGKeyCode keyCode = 0;
+    UniChar unicode = 0;
+    rfbBool found = FALSE;
+
+    undim();
+
+    pthread_mutex_lock(&keyMutex);
+
+    /* A release uses the keycode its press used, whatever the modifiers are now. */
+    for (i = 0; i < heldKeyCount; i++) {
+        if (heldKeys[i].keySym == keySym) {
+            keyCode = heldKeys[i].keyCode;
+            unicode = heldKeys[i].unicode;
+            found = TRUE;
+            if (!down)
+                heldKeys[i] = heldKeys[--heldKeyCount];
+            break;
+        }
+    }
+
+    if (!found) {
+        /* look for special key */
+        for (i = 0; i < (sizeof(specialKeyMap) / sizeof(int)); i += 2) {
+            if (specialKeyMap[i] == keySym) {
+                keyCode = specialKeyMap[i+1];
+                found = TRUE;
+                break;
+            }
+        }
+    }
+
+    if (!found) {
+        /* look for char key */
+        size_t keyCodeFromDict;
+        UniChar ch = (UniChar)keySym;
+        CFStringRef charStr = CFStringCreateWithCharacters(kCFAllocatorDefault, &ch, 1);
+        CFMutableDictionaryRef keyMap = charKeyMap;
+        if(isShiftDown && !isAltGrDown)
+            keyMap = charShiftKeyMap;
+        if(!isShiftDown && isAltGrDown)
+            keyMap = charAltGrKeyMap;
+        if(isShiftDown && isAltGrDown)
+            keyMap = charShiftAltGrKeyMap;
+
+        if (CFDictionaryGetValueIfPresent(keyMap, charStr, (const void **)&keyCodeFromDict))
+            keyCode = keyCodeFromDict;
+        else
+            /* last resort: use the symbol's utf-16 value, does not support modifiers though */
+            unicode = ch;
+
+        CFRelease(charStr);
+
+        if (down && heldKeyCount < (int)(sizeof(heldKeys) / sizeof(heldKeys[0])))
+            heldKeys[heldKeyCount++] = (HeldKey){ keySym, keyCode, unicode };
+    }
+
+    trackModifier(keySym, down);
+    postKey(keyCode, unicode, down);
+
+    pthread_mutex_unlock(&keyMutex);
+}
+
+/* Release every key and modifier a client left down, so none stays stuck after it goes. */
+static void releaseHeldKeys(void)
+{
+    pthread_mutex_lock(&keyMutex);
+    isShiftDown = isAltGrDown = isCommandDown = isOptionDown = isControlDown = FALSE;
+    while (heldKeyCount > 0) {
+        HeldKey key = heldKeys[--heldKeyCount];
+        postKey(key.keyCode, key.unicode, FALSE);
+    }
+    for (int i = 0; i < (int)(sizeof(specialKeyMap) / sizeof(int)); i += 2)
+        if ((specialKeyMap[i] >= XK_Shift_L && specialKeyMap[i] <= XK_Hyper_R) || specialKeyMap[i] == XK_ISO_Level3_Shift)
+            postKey(specialKeyMap[i+1], 0, FALSE);
+    pthread_mutex_unlock(&keyMutex);
 }
 
 /* Synthesize a mouse event. This is not called on the main thread due to rfbRunEventLoop(..,..,TRUE), but it works. */
@@ -559,6 +609,9 @@ rfbBool keyboardInit()
 			   &realLength,
 			   chars);
 
+	    /* A key that types nothing would leave chars[0] from the previous key. */
+	    if (realLength == 0)
+		continue;
 	    CFStringRef string = CFStringCreateWithCharacters(kCFAllocatorDefault, chars, 1);
 	    if(string) {
 		switch(modifiers[m]) {
@@ -1025,6 +1078,7 @@ void clientGone(rfbClientPtr cl)
 {
     pthread_mutex_lock(&blankMutex);
     if (--connectedClients == 0) {
+        releaseHeldKeys();
         if (lockOnDisconnect) {
             lockScreen();
             /* Keep the screen black and local input locked until the lock screen is up. */
