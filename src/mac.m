@@ -728,7 +728,7 @@ ScreenInit(int argc, char**argv)
       } errorHandler:^(NSError *error) {
           fprintf(stderr, "Error: %s\n", [error.description UTF8String]);
           if(error.code == SCStreamErrorUserDeclined) {
-              fprintf(stderr, "Could not get screen contents. Check if the program has been given screen recording permissions in 'System Preferences'->'Security & Privacy'->'Privacy'->'Screen Recording'.\n");
+              fprintf(stderr, "Could not get screen contents. Allow Screen Recording in 'System Settings'->'Privacy & Security' for the app that started the server (macVNC, or Terminal when run by hand), then restart it.\n");
               exit(EXIT_FAILURE);
           }
           /*
@@ -825,7 +825,7 @@ static rfbBool localInputLockInit(void)
     }
     if (!addLocalInputTap(&localPointerTap, kCGHIDEventTap, kCGEventMaskForAllEvents & ~keyboardMask) ||
         !addLocalInputTap(&localKeyboardTap, kCGSessionEventTap, keyboardMask)) {
-        fprintf(stderr, "Could not create the event taps for -lockinput. Check if the program has been given permission to control your computer in 'System Settings'->'Privacy & Security'->'Accessibility'.\n");
+        fprintf(stderr, "Could not create the event taps for -lockinput. Allow it in 'System Settings'->'Privacy & Security'->'Accessibility' (called 'Device Control and Data Access' on macOS 27) for the app that started the server (macVNC, or Terminal when run by hand), then restart it.\n");
         return FALSE;
     }
     return TRUE;
@@ -1103,7 +1103,7 @@ int main(int argc,char *argv[])
     }
 
   if(!viewOnly && !AXIsProcessTrusted()) {
-      fprintf(stderr, "You have configured the server to post input events, but it does not have the necessary system permission. Please check if the program has been given permission to control your computer in 'System Preferences'->'Security & Privacy'->'Privacy'->'Accessibility'.\n");
+      fprintf(stderr, "Posting keyboard and mouse input needs Accessibility. Allow it in 'System Settings'->'Privacy & Security'->'Accessibility' (called 'Device Control and Data Access' on macOS 27) for the app that started the server (macVNC, or Terminal when run by hand), then restart it, or use -viewonly.\n");
       exit(1);
   }
 

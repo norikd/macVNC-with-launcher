@@ -41,19 +41,25 @@ The build type defaults to Release. `cmake --install .` bundles the LibVNCServer
 `macVNC.app` and signs it ad hoc. The window's footer shows the version and the git commit it was
 built from, so put that line in bug reports.
 
+macOS ties privacy permissions to an ad hoc signature's exact code, so after every rebuild the
+permissions below have to be granted again. To keep them, sign with a certificate from your
+keychain, even a self-signed one: `cmake -DMACVNC_CODESIGN_IDENTITY="<certificate name>" ..`.
+
 # Running
 
 ## From the app
 
 Open `macVNC.app`. Its window holds the port, the password (kept in your Keychain) and the
-options; they are remembered between runs. **Start Server** opens the server in a Terminal
-window, minimised, and **Stop Server** ends it and closes that window. Quitting the app leaves
-a running server alone.
+options; they are remembered between runs. **Start Server** starts the server and **Stop Server**
+ends it. If the server stops by itself, the status line says why, and **Show Log** opens its
+full output. Quitting the app leaves a running server alone.
 
-The server always runs in Terminal, so the privacy permissions belong to Terminal, not
-macVNC: in 'System Settings'->'Privacy & Security', allow Terminal under Screen Recording,
-under Accessibility unless you use View only, and under Input Monitoring to lock the
-local keyboard.
+The privacy permissions belong to macVNC: in 'System Settings'->'Privacy & Security', allow
+macVNC under Screen Recording, under Accessibility unless you use View only, and under Input
+Monitoring to lock the local keyboard. On macOS 27, Accessibility is called 'Device Control and
+Data Access'. **Start Server** asks for any that are missing, which lists macVNC in System
+Settings. If macVNC is listed and switched on but still refused, the entry is for an earlier
+build: remove it with **−**, add the app again with **+**, and switch it on.
 
 An app downloaded from the internet is unsigned, so the first time open it with right-click ->
 **Open**. macOS may also ask whether to accept incoming network connections; allow them.
@@ -68,6 +74,7 @@ Remote Desktop Server already running (which occupies port 5900), you can run it
 In its default setup, macVNC does mouse and keyboard input. For this, it needs certain system permissions.
 It tells you on first run if these are missing; you can set up permissions via 'System Settings'->'Privacy & Security'->'Accessibility'.
 Note that if launched from Terminal, the entry shown will be 'Terminal', not 'macVNC'.
+If another app opened that Terminal window, macOS 27 checks that app's permissions instead.
 
 Note that setting a password is mandatory in case you want to access the server using MacOS's built-in Screen Sharing app.
 You can do so via the `-passwd` commandline argument, or `-rfbauth <file>` to keep it off the command line.
