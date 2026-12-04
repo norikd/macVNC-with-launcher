@@ -94,9 +94,12 @@ fixup_bundle(\"${APP}\"   \"\"   \"${DIRS}\")
 INSTALL(FILES README.md DESTINATION ${APP}/Contents/Resources)
 # fixup_bundle rewrites install names with install_name_tool, which invalidates
 # the copied dylibs' signatures, and arm64 kills a process that maps such code
-# at launch. Re-sign the finished bundle ad hoc, last.
+# at launch. Re-sign the finished bundle, last. Ad hoc ("-") is the default, but
+# macOS ties its privacy permissions to an ad hoc signature's exact code, so every
+# rebuild needs them granted again; a real or self-signed certificate keeps them.
+set(MACVNC_CODESIGN_IDENTITY "-" CACHE STRING "codesign identity for the app bundle (- for ad hoc)")
 INSTALL(CODE "
-execute_process(COMMAND codesign --force --deep --sign - \"${APP}\" RESULT_VARIABLE rc)
+execute_process(COMMAND codesign --force --deep --sign \"${MACVNC_CODESIGN_IDENTITY}\" \"${APP}\" RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR \"codesign of ${APP} failed\")
 endif()

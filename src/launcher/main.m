@@ -1,9 +1,11 @@
 /*
-  macVNC launcher: a settings window that starts the server in Terminal.
+  macVNC launcher: a settings window that starts and stops the server.
 
   The server needs Screen Recording, Accessibility and Input Monitoring. macOS
-  grants those to the app that starts a process, and an ad-hoc signed app cannot
-  reliably hold them, so the server runs in Terminal and uses Terminal's grants.
+  charges a process's requests to the app responsible for it, so the server runs
+  as this app's child and uses this app's grants. (It used to run in Terminal to
+  borrow Terminal's grants; macOS 27 charges those requests to the app that asked
+  Terminal to run it, so that no longer works.)
 
   Settings persist in user defaults; the password persists in the Keychain and is
   handed to the server as a VNC password file (-rfbauth), never on the command line.
@@ -14,6 +16,7 @@
 #include <rfb/rfbconfig.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <ApplicationServices/ApplicationServices.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -69,12 +72,6 @@ static void savePassword(NSString *password)
 
 #pragma mark - Helpers
 
-/* Quote a string for a POSIX shell. */
-static NSString *shellQuote(NSString *s)
-{
-    return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
-}
-
 static NSTextField *label(NSString *text)
 {
     NSTextField *field = [NSTextField labelWithString:text];
@@ -120,7 +117,9 @@ static NSTextField *note(NSString *text)
     NSButton *_viewOnlyBox, *_blankBox, *_lockInputBox, *_lockOnDisconnectBox;
     NSPopUpButton *_coloursPopUp, *_encodingPopUp, *_compressionPopUp, *_jpegQualityPopUp;
     NSTextField *_statusLabel;
-    NSButton *_startButton, *_stopButton;
+    NSButton *_startButton, *_stopButton, *_logButton;
+    NSTask *_server;
+    NSString *_exitReason; /* why the server last stopped by itself, shown in the status */
     NSTimer *_statusTimer;
     NSURL *_supportDir;
 }
@@ -153,7 +152,10 @@ static NSTextField *note(NSString *text)
 - (void)updateStatus
 {
     pid_t pid = [self runningServerPid];
-    _statusLabel.stringValue = pid ? [NSString stringWithFormat:@"Running in Terminal (pid %d)", pid] : @"Stopped";
+    if (pid)
+        _statusLabel.stringValue = [NSString stringWithFormat:@"Running (pid %d)", pid];
+    else
+        _statusLabel.stringValue = _exitReason ? [NSString stringWithFormat:@"Stopped: %@", _exitReason] : @"Stopped";
     _startButton.enabled = !pid;
     _stopButton.enabled = pid != 0;
 }
@@ -212,10 +214,10 @@ static NSTextField *note(NSString *text)
         return;
     }
 
-    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:shellQuote(self.serverPath),
+    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
                                         @"-rfbport", [NSString stringWithFormat:@"%ld", (long)port], nil];
     if (_passwordField.stringValue.length > 0)
-        [args addObjectsFromArray:@[@"-rfbauth", shellQuote(passwordFile.path)]];
+        [args addObjectsFromArray:@[@"-rfbauth", passwordFile.path]];
     if (_viewOnlyBox.state == NSControlStateValueOn)
         [args addObject:@"-viewonly"];
     if (_blankBox.state == NSControlStateValueOn)
@@ -224,7 +226,6 @@ static NSTextField *note(NSString *text)
         [args addObject:@"-lockinput"];
     if (_lockOnDisconnectBox.state == NSControlStateValueOn)
         [args addObject:@"-lockondisconnect"];
-    /* The values are fixed strings from the dropdowns, never user text, so no quoting. */
     if (selectedValue(_coloursPopUp).length)
         [args addObjectsFromArray:@[@"-colors", selectedValue(_coloursPopUp)]];
     if ([selectedValue(_encodingPopUp) isEqualToString:@"raw"])
@@ -234,62 +235,96 @@ static NSTextField *note(NSString *text)
     if (selectedValue(_jpegQualityPopUp).length)
         [args addObjectsFromArray:@[@"-jpegquality", selectedValue(_jpegQualityPopUp)]];
 
-    /*
-      The server runs as a child so the script can record its pid and still exit 0
-      when it is stopped (Stop, Ctrl-C, or closing the window), which lets Terminal
-      close the window. If the server fails by itself its exit status is kept, so
-      the window stays open showing the error. The window minimizes itself at once
-      (xterm's CSI 2 t) and comes back (CSI 1 t) only when there is an error to show.
-    */
-    NSString *script = [NSString stringWithFormat:@"#!/bin/sh\n"
-                                                   "# Written by the macVNC app each time it starts the server.\n"
-                                                   "printf '\\033[2t'\n"
-                                                   "%@ &\n"
-                                                   "pid=$!\n"
-                                                   "echo $pid > %@\n"
-                                                   "trap 'kill $pid 2>/dev/null' INT TERM HUP\n"
-                                                   "wait $pid; status=$?\n"
-                                                   "while kill -0 $pid 2>/dev/null; do wait $pid; status=$?; done\n"
-                                                   "case $status in 129|130|143) exit 0 ;; *) printf '\\033[1t'; exit $status ;; esac\n",
-                                                   [args componentsJoinedByString:@" "],
-                                                   shellQuote([self supportFile:@"server.pid"].path)];
-    NSURL *scriptURL = [self supportFile:@"start-server.sh"];
-    if ([scriptURL.path rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location != NSNotFound) {
-        [self showError:[NSString stringWithFormat:@"Terminal cannot run a script whose path contains a space: %@", scriptURL.path]];
+    if (![self checkPermissions])
+        return;
+
+    /* The server's output goes to a log file, so it outlives this app if the app quits. */
+    NSURL *logURL = [self supportFile:@"server.log"];
+    int logFd = open(logURL.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (logFd < 0) {
+        [self showError:@"The server log could not be written."];
         return;
     }
+    NSFileHandle *log = [[NSFileHandle alloc] initWithFileDescriptor:logFd closeOnDealloc:YES];
+
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:self.serverPath];
+    task.arguments = args;
+    task.standardOutput = log;
+    task.standardError = log;
+    task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    __weak AppDelegate *weakSelf = self;
+    task.terminationHandler = ^(NSTask *finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf serverExited:finished]; });
+    };
     NSError *error = nil;
-    if (![script writeToURL:scriptURL atomically:YES encoding:NSUTF8StringEncoding error:&error] ||
-        ![NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @0700} ofItemAtPath:scriptURL.path error:&error]) {
+    if (![task launchAndReturnError:&error]) {
         [self showError:error.localizedDescription];
         return;
     }
+    _server = task;
+    _exitReason = nil;
+    [[NSString stringWithFormat:@"%d\n", task.processIdentifier] writeToURL:[self supportFile:@"server.pid"]
+                                                                 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [self updateStatus];
+}
 
-    /*
-      A .terminal settings file runs the script in a new window that closes when it
-      exits cleanly, whatever the user's own profile does. Terminal splits its
-      command on spaces and ignores quotes, hence the space-free runtime folder.
-    */
-    NSDictionary *settings = @{@"type": @"Window Settings",
-                               @"name": @"macVNC server",
-                               @"CommandString": scriptURL.path,
-                               @"RunCommandAsShell": @YES,
-                               @"shellExitAction": @1, /* close if the shell exited cleanly */
-                               @"ProfileCurrentVersion": @2.07};
-    NSURL *settingsURL = [self supportFile:@"macVNC server.terminal"];
-    if (![settings writeToURL:settingsURL error:&error]) {
-        [self showError:error.localizedDescription];
-        return;
+/*
+  The server needs these grants, charged to this app. Asking for a missing one adds
+  macVNC to its list in System Settings and shows the system prompt, so the user
+  only has to switch it on and press Start again.
+*/
+- (BOOL)checkPermissions
+{
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    if (!CGPreflightScreenCaptureAccess()) {
+        CGRequestScreenCaptureAccess();
+        [missing addObject:@"Screen Recording"];
     }
+    if (_viewOnlyBox.state != NSControlStateValueOn &&
+        !AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt: @YES}))
+        [missing addObject:@"Accessibility (called Device Control and Data Access on macOS 27)"];
+    if (_lockInputBox.state == NSControlStateValueOn && !CGPreflightListenEventAccess()) {
+        CGRequestListenEventAccess();
+        [missing addObject:@"Input Monitoring"];
+    }
+    if (missing.count == 0)
+        return YES;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"macVNC needs your permission";
+    alert.informativeText = [NSString stringWithFormat:
+        @"In System Settings → Privacy & Security, switch on macVNC under:\n\n%@\n\n"
+         "Then press Start Server again. If macVNC is listed but already on, it may be an entry "
+         "for an earlier build: remove it with − and add this app again with +.",
+        [missing componentsJoinedByString:@"\n"]];
+    [alert beginSheetModalForWindow:_window completionHandler:nil];
+    return NO;
+}
 
-    NSURL *terminal = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.Terminal"];
-    [NSWorkspace.sharedWorkspace openURLs:@[settingsURL]
-                     withApplicationAtURL:terminal
-                            configuration:[NSWorkspaceOpenConfiguration configuration]
-                        completionHandler:^(NSRunningApplication *app, NSError *openError) {
-        if (openError)
-            dispatch_async(dispatch_get_main_queue(), ^{ [self showError:openError.localizedDescription]; });
-    }];
+/* Keep the last line the server printed when it stops by itself, so the window can say why. */
+- (void)serverExited:(NSTask *)task
+{
+    if (task != _server)
+        return;
+    _server = nil;
+    BOOL stoppedByUs = task.terminationReason == NSTaskTerminationReasonUncaughtSignal &&
+                       (task.terminationStatus == SIGTERM || task.terminationStatus == SIGINT);
+    if (!stoppedByUs && task.terminationStatus != 0) {
+        NSString *log = [NSString stringWithContentsOfURL:[self supportFile:@"server.log"] encoding:NSUTF8StringEncoding error:NULL];
+        NSString *last = nil;
+        for (NSString *line in [log componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
+            if ([line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length)
+                last = line;
+        _exitReason = last ?: [NSString stringWithFormat:@"exit status %d", task.terminationStatus];
+    }
+    [self updateStatus];
+}
+
+- (void)showLog:(id)sender
+{
+    NSURL *log = [self supportFile:@"server.log"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:log.path])
+        [NSWorkspace.sharedWorkspace openURL:log];
 }
 
 - (void)stop:(id)sender
@@ -396,6 +431,7 @@ static NSTextField *note(NSString *text)
     _startButton = [NSButton buttonWithTitle:@"Start Server" target:self action:@selector(start:)];
     _startButton.keyEquivalent = @"\r";
     _stopButton = [NSButton buttonWithTitle:@"Stop Server" target:self action:@selector(stop:)];
+    _logButton = [NSButton buttonWithTitle:@"Show Log" target:self action:@selector(showLog:)];
     /* Footer: version on the left, buttons on the right. The bundle version is the git commit. */
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     NSString *version = info[@"CFBundleShortVersionString"] ?: @"";
@@ -407,13 +443,14 @@ static NSTextField *note(NSString *text)
     versionLabel.selectable = YES;
     NSStackView *buttons = [NSStackView new];
     [buttons addView:versionLabel inGravity:NSStackViewGravityLeading];
+    [buttons addView:_logButton inGravity:NSStackViewGravityTrailing];
     [buttons addView:_stopButton inGravity:NSStackViewGravityTrailing];
     [buttons addView:_startButton inGravity:NSStackViewGravityTrailing];
 
-    NSTextField *permissions = note(@"The server runs in a Terminal window, using Terminal's permissions in System Settings → "
-                                    "Privacy & Security: Screen Recording always; Accessibility unless View only; "
-                                    "Input Monitoring to lock the keyboard. Keystrokes to Terminal or a password field "
-                                    "are never locked.");
+    NSTextField *permissions = note(@"macVNC needs, in System Settings → Privacy & Security: Screen Recording always; "
+                                    "Accessibility (Device Control and Data Access on macOS 27) unless View only; "
+                                    "Input Monitoring to lock the keyboard. Keystrokes to a password field or other "
+                                    "secure input are never locked.");
     const CGFloat margin = 36;
     [permissions.widthAnchor constraintEqualToConstant:500].active = YES;
 
@@ -453,8 +490,7 @@ static NSTextField *note(NSString *text)
 {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{PortKey: @5900}];
 
-    /* Runtime files only (script, password file, pid); settings live in defaults and the Keychain.
-       The per-user temporary folder has no spaces in its path, which Terminal's command needs. */
+    /* Runtime files only (password file, pid, log); settings live in defaults and the Keychain. */
     _supportDir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"macVNC"] isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:_supportDir withIntermediateDirectories:YES
                                             attributes:@{NSFilePosixPermissions: @0700} error:NULL];
