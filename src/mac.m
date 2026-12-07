@@ -137,6 +137,9 @@ CFMutableDictionaryRef charAltGrKeyMap;
 /* a dictionary mapping characters obtained by Shift+Alt-Gr to keycodes */
 CFMutableDictionaryRef charShiftAltGrKeyMap;
 
+/* The keysym clients send for the Fn (Globe) key */
+#define XF86XK_Fn 0x1008FF2B
+
 /* a table mapping special keys to keycodes. static as these are layout-independent */
 static int specialKeyMap[] = {
     /* "Special" keys */
@@ -206,7 +209,7 @@ static int specialKeyMap[] = {
     XK_Super_L,           55,      /* Super Left (-> Command) */
     XK_Super_R,           55,      /* Super Right (-> Command) */
     XK_ISO_Level3_Shift,  61,      /* Alt-Gr (-> Option Right) */
-    0x1008FF2B,           63,      /* Fn */
+    XF86XK_Fn,            63,      /* Fn (Globe) */
 
     /* Weirdness I can't figure out */
 #if 0
@@ -220,7 +223,7 @@ static int specialKeyMap[] = {
 rfbBool isShiftDown;
 rfbBool isAltGrDown;
 /* The other modifiers, tracked so every posted key carries exactly the client's modifier flags. */
-static rfbBool isCommandDown, isOptionDown, isControlDown;
+static rfbBool isCommandDown, isOptionDown, isControlDown, isFnDown;
 
 /* Record a modifier key's state; returns FALSE for any other key. */
 static rfbBool trackModifier(rfbKeySym keySym, rfbBool down)
@@ -231,6 +234,7 @@ static rfbBool trackModifier(rfbKeySym keySym, rfbBool down)
     case XK_Alt_L: case XK_Alt_R: case XK_Super_L: case XK_Super_R: isCommandDown = down; return TRUE;
     case XK_Meta_L: case XK_Meta_R: isOptionDown = down; return TRUE;
     case XK_ISO_Level3_Shift: isAltGrDown = down; return TRUE;
+    case XF86XK_Fn: isFnDown = down; return TRUE;
     default: return FALSE;
     }
 }
@@ -251,7 +255,22 @@ static CGEventFlags modifierFlags(void)
     return (isShiftDown ? kCGEventFlagMaskShift : 0) |
            (isControlDown ? kCGEventFlagMaskControl : 0) |
            (isCommandDown ? kCGEventFlagMaskCommand : 0) |
-           (isOptionDown || isAltGrDown ? kCGEventFlagMaskAlternate : 0);
+           (isOptionDown || isAltGrDown ? kCGEventFlagMaskAlternate : 0) |
+           (isFnDown ? kCGEventFlagMaskSecondaryFn : 0);
+}
+
+/* Keys a Mac keyboard reports with the Fn flag set: function keys, arrows, Home, End, Page Up/Down, forward Delete, Help. */
+static rfbBool keyCarriesFn(CGKeyCode keyCode)
+{
+    switch (keyCode) {
+    case 122: case 120: case 99: case 118: case 96: case 97: case 98: case 100:
+    case 101: case 109: case 103: case 111: case 105: case 107: case 113: case 106:
+    case 114: case 115: case 116: case 117: case 119: case 121:
+    case 123: case 124: case 125: case 126:
+        return TRUE;
+    default:
+        return FALSE;
+    }
 }
 
 
@@ -424,11 +443,15 @@ static void postKey(CGKeyCode keyCode, UniChar unicode, rfbBool down)
 
     /*
       Set the modifier flags explicitly from the client's key state: the private event
-      source does not reliably carry them, and macOS sometimes gets them stuck.
+      source does not reliably carry them, and macOS sometimes gets them stuck. A stuck Fn
+      turns D into Dictation and E into the emoji picker, so Fn is set only while the
+      client holds it or on a key that always carries it.
     */
     CGEventSetFlags(keyboardEvent, (CGEventGetFlags(keyboardEvent) &
                                     ~(kCGEventFlagMaskShift | kCGEventFlagMaskControl |
-                                      kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate)) | modifierFlags());
+                                      kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate |
+                                      kCGEventFlagMaskSecondaryFn)) |
+                                   modifierFlags() | (keyCarriesFn(keyCode) ? kCGEventFlagMaskSecondaryFn : 0));
 
     CGEventPost(kCGSessionEventTap, keyboardEvent);
     CFRelease(keyboardEvent);
@@ -445,6 +468,17 @@ KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
     undim();
 
     pthread_mutex_lock(&keyMutex);
+
+    /*
+      Fn only modifies other keys. Posting it as a key press lets macOS act on the Globe key
+      itself (dictation, emoji picker, input source), and if the client never sends its release
+      (its own Mac acted on the Globe key), the Mac keeps it down until the server restarts.
+    */
+    if (keySym == XF86XK_Fn) {
+        trackModifier(keySym, down);
+        pthread_mutex_unlock(&keyMutex);
+        return;
+    }
 
     /* A release uses the keycode its press used, whatever the modifiers are now. */
     for (i = 0; i < heldKeyCount; i++) {
@@ -504,13 +538,14 @@ KbdAddEvent(rfbBool down, rfbKeySym keySym, struct _rfbClientRec* cl)
 static void releaseHeldKeys(void)
 {
     pthread_mutex_lock(&keyMutex);
-    isShiftDown = isAltGrDown = isCommandDown = isOptionDown = isControlDown = FALSE;
+    isShiftDown = isAltGrDown = isCommandDown = isOptionDown = isControlDown = isFnDown = FALSE;
     while (heldKeyCount > 0) {
         HeldKey key = heldKeys[--heldKeyCount];
         postKey(key.keyCode, key.unicode, FALSE);
     }
     for (int i = 0; i < (int)(sizeof(specialKeyMap) / sizeof(int)); i += 2)
-        if ((specialKeyMap[i] >= XK_Shift_L && specialKeyMap[i] <= XK_Hyper_R) || specialKeyMap[i] == XK_ISO_Level3_Shift)
+        if ((specialKeyMap[i] >= XK_Shift_L && specialKeyMap[i] <= XK_Hyper_R) || specialKeyMap[i] == XK_ISO_Level3_Shift ||
+            specialKeyMap[i] == XF86XK_Fn)
             postKey(specialKeyMap[i+1], 0, FALSE);
     pthread_mutex_unlock(&keyMutex);
 }
