@@ -367,12 +367,32 @@ dimmingInit(void)
 }
 
 
+/*
+  Tell macOS that someone is using the Mac. Posted events do not count as user activity,
+  so without this a client's input neither ends the screen saver nor wakes a sleeping
+  display, and the lock screen stays dark until someone touches the local keyboard.
+  Declared at most once a second, since pointer moves arrive far more often.
+*/
+static void declareUserActivity(void)
+{
+    static IOPMAssertionID activityAssertion = kIOPMNullAssertionID;
+    static CFAbsoluteTime lastDeclared;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+
+    if (now - lastDeclared < 1.0)
+        return;
+    lastDeclared = now;
+    IOPMAssertionDeclareUserActivity(CFSTR("macVNC client input"), kIOPMUserActiveLocal, &activityAssertion);
+}
+
 int
 undim(void)
 {
     int result = -1;
 
     pthread_mutex_lock(&dimming_mutex);
+
+    declareUserActivity();
     
     if (!initialized)
         goto DONE;
@@ -453,7 +473,8 @@ static void postKey(CGKeyCode keyCode, UniChar unicode, rfbBool down)
                                       kCGEventFlagMaskSecondaryFn)) |
                                    modifierFlags() | (keyCarriesFn(keyCode) ? kCGEventFlagMaskSecondaryFn : 0));
 
-    CGEventPost(kCGSessionEventTap, keyboardEvent);
+    /* At the HID level, like a real keyboard, so keys also reach the lock screen. */
+    CGEventPost(kCGHIDEventTap, keyboardEvent);
     CFRelease(keyboardEvent);
 }
 
@@ -575,7 +596,7 @@ PtrAddEvent(int buttonMask, int x, int y, rfbClientPtr cl)
 	mouseEvent = CGEventCreateScrollWheelEvent(eventSource, kCGScrollEventUnitLine, 2, 0, -1);
 
     if (mouseEvent) {
-	CGEventPost(kCGSessionEventTap, mouseEvent);
+	CGEventPost(kCGHIDEventTap, mouseEvent);
 	CFRelease(mouseEvent);
     }
     else {
