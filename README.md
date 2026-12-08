@@ -81,6 +81,9 @@ Note that setting a password is mandatory in case you want to access the server 
 You can do so via the `-passwd` commandline argument, or `-rfbauth <file>` to keep it off the command line.
 Run `macvnc-server -h` for every option.
 
+Viewers show the Mac's computer name, as set in 'System Settings'->'General'->'Sharing'; `-desktop <name>`
+sets another. (`-h` still lists LibVNCServer's own default, "LibVNCServer".)
+
 ### Privacy
 
 While a client is connected, `-blank` blacks out the local screen and `-lockinput` ignores the
