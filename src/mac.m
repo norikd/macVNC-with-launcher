@@ -738,6 +738,12 @@ ScreenInit(int argc, char**argv)
 
   gethostname(rfbScreen->thisHost, 255);
 
+  /* Name the desktop after the Mac, as Sharing settings shows it, unless -desktop gave one. */
+  if (strcmp(rfbScreen->desktopName, "LibVNCServer") == 0) {
+      NSString *computerName = [[NSHost currentHost] localizedName];
+      rfbScreen->desktopName = strdup(computerName.length ? computerName.UTF8String : rfbScreen->thisHost);
+  }
+
   frameBufferOne = malloc(CGDisplayPixelsWide(displayID) * CGDisplayPixelsHigh(displayID) * 4);
   frameBufferTwo = malloc(CGDisplayPixelsWide(displayID) * CGDisplayPixelsHigh(displayID) * 4);
 
