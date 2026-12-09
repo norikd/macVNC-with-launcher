@@ -407,7 +407,10 @@ static NSTextField *note(NSString *text)
                                 @[@"High", @"8"],
                                 @[@"Best", @"9"]], [defaults stringForKey:JpegQualityKey]);
 
-    _statusLabel = [NSTextField labelWithString:@""];
+    /* Wraps at the notes' width, so a long reason the server stopped does not widen the window. */
+    _statusLabel = [NSTextField wrappingLabelWithString:@""];
+    _statusLabel.preferredMaxLayoutWidth = 380;
+    [_statusLabel.widthAnchor constraintEqualToConstant:380].active = YES;
 
     NSView *none = NSGridCell.emptyContentView;
     NSGridView *grid = [NSGridView gridViewWithViews:@[
