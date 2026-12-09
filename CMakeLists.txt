@@ -41,10 +41,13 @@ set(SERVER_SOURCES
     src/ScreenCapturer.h
     src/ScreenCapturer.m
     src/mac.m
+    src/ard.h
+    src/ard.m
 )
 add_executable(macvnc-server ${SERVER_SOURCES})
 set_target_properties(macvnc-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${APP}/Contents/Helpers)
-target_link_libraries(macvnc-server LibVNCServer::vncserver ${CMAKE_THREAD_LIBS_INIT} ${CARBON_LIBRARY} ${IOKIT_LIBRARY}
+find_package(ZLIB REQUIRED)
+target_link_libraries(macvnc-server LibVNCServer::vncserver ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} ${CARBON_LIBRARY} ${IOKIT_LIBRARY}
   ${SCREEN_CAPTURE_KIT}
   ${CORE_MEDIA}
   ${CORE_VIDEO}

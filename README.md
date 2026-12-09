@@ -97,8 +97,14 @@ resolution.
 
 The clipboard is shared both ways as text, as UTF-8 with clients that support the Extended
 Clipboard extension and Latin-1 otherwise. Items a password manager marks as concealed or
-transient are not sent to clients. Apple's Screen Sharing app may not exchange the clipboard
-with a standard VNC server; other viewers such as TigerVNC or RealVNC do.
+transient are not sent to clients.
+
+Apple's Screen Sharing app exchanges the clipboard only with a server that speaks Apple's own
+protocol. `-ard` (**Apple Screen Sharing compatibility** in the app) makes the server do that:
+it greets every viewer as an Apple server, translates for Screen Sharing, and serves any other
+viewer as before. Screen Sharing needs a password in this mode. It shares text only, and the
+picture uses the standard encodings (ZRLE or Zlib), not Apple's own. The protocol is described
+in [docs/apple-screen-sharing.md](docs/apple-screen-sharing.md).
 
 ### Picture options
 
@@ -133,6 +139,7 @@ Compared with [LibVNC/macVNC](https://github.com/LibVNC/macVNC):
 * **Picture options.** `-colors`, `-compresslevel`, `-jpegquality` and `-rawencoding`, also as
   dropdowns in the app.
 * **Clipboard** sharing in both directions.
+* **Apple Screen Sharing compatibility.** `-ard` shares the clipboard with Apple's Screen Sharing app.
 
 # License
 

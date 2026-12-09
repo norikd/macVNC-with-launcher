@@ -40,6 +40,7 @@
 #include <stdlib.h>
 
 #import "ScreenCapturer.h"
+#import "ard.h"
 
 /* The main LibVNCServer screen object */
 rfbScreenInfoPtr rfbScreen;
@@ -48,6 +49,10 @@ rfbBool viewOnly = FALSE;
 rfbBool blankScreen = FALSE;
 rfbBool lockInput = FALSE;
 rfbBool lockOnDisconnect = FALSE;
+/* -ard: macVNC owns the port and translates for Apple's Screen Sharing (ard.m). */
+static rfbBool ardMode = FALSE;
+static int ardPort;
+static in_addr_t ardInterface;
 
 /* Two framebuffers. */
 void *frameBufferOne;
@@ -859,6 +864,16 @@ ScreenInit(int argc, char**argv)
       }];
   [capturer startCapture];
 
+  if (ardMode) {
+      /* ard.m listens on this port instead, and hands connections to libvncserver. */
+      ardPort = rfbScreen->port;
+      ardInterface = rfbScreen->listenInterface;
+      rfbScreen->port = 0;
+      rfbScreen->ipv6port = 0;
+      if (rfbScreen->authPasswdData == NULL)
+          fprintf(stderr, "-ard: Apple's Screen Sharing needs a password; set one with -passwd or -rfbauth.\n");
+  }
+
   rfbInitServer(rfbScreen);
 
   return TRUE;
@@ -1035,6 +1050,36 @@ static void setPasteboardText(NSString *text)
     });
 }
 
+void macSetPasteboardText(NSString *text)
+{
+    setPasteboardText(text);
+}
+
+/* Password managers mark secrets so that clipboard tools leave them alone (nspasteboard.org). */
+static rfbBool pasteboardIsPrivate(NSPasteboard *pasteboard)
+{
+    NSArray<NSPasteboardType> *types = pasteboard.types;
+    return [types containsObject:@"org.nspasteboard.ConcealedType"] || [types containsObject:@"org.nspasteboard.TransientType"];
+}
+
+NSString *macCopySharedPasteboardText(void)
+{
+    __block NSString *text = nil;
+    void (^read)(void) = ^{
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        if (!pasteboardIsPrivate(pasteboard)) {
+            NSString *s = [pasteboard stringForType:NSPasteboardTypeString];
+            if (s.length > 0)
+                text = [s copy];
+        }
+    };
+    if ([NSThread isMainThread])
+        read();
+    else
+        dispatch_sync(dispatch_get_main_queue(), read);
+    return text;
+}
+
 static void clientCutText(char *str, int len, rfbClientPtr cl)
 {
     /* Not ARC: this client thread has no autorelease pool, and the block retains the string. */
@@ -1061,13 +1106,13 @@ static void pasteboardWatch(CFRunLoopTimerRef timer, void *info)
         lastPasteboardChange = change;
         if (connectedClients == 0)
             return;
-        /* Password managers mark secrets so that clipboard tools leave them alone (nspasteboard.org). */
-        NSArray<NSPasteboardType> *types = pasteboard.types;
-        if ([types containsObject:@"org.nspasteboard.ConcealedType"] || [types containsObject:@"org.nspasteboard.TransientType"])
+        if (pasteboardIsPrivate(pasteboard))
             return;
         NSString *text = [pasteboard stringForType:NSPasteboardTypeString];
         if (text.length == 0)
             return;
+        if (ardMode)
+            ardPasteboardChanged();
         NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
         NSData *latin1 = [text dataUsingEncoding:NSISOLatin1StringEncoding allowLossyConversion:YES];
 #ifdef LIBVNCSERVER_HAVE_LIBZ
@@ -1199,6 +1244,8 @@ int main(int argc,char *argv[])
       compressLevel = levelArgument(argv[i], i + 1 < argc ? argv[i+1] : NULL);
     } else if(strcmp(argv[i],"-jpegquality")==0) {
       jpegQuality = levelArgument(argv[i], i + 1 < argc ? argv[i+1] : NULL);
+    } else if(strcmp(argv[i],"-ard")==0) {
+      ardMode = TRUE;
     } else if(strcmp(argv[i],"-rawencoding")==0) {
       rawEncoding = TRUE;
     } else if(strcmp(argv[i],"-display")==0) {
@@ -1214,6 +1261,8 @@ int main(int argc,char *argv[])
         fprintf(stderr, "-compresslevel <0-9>   Zlib and Tight compression level, instead of the client's\n");
         fprintf(stderr, "-jpegquality <0-9>     Tight JPEG quality, for clients that use JPEG, instead of the client's\n");
         fprintf(stderr, "-rawencoding           Send uncompressed Raw, whatever the client prefers (fast networks)\n");
+        fprintf(stderr, "-ard                   Speak Apple's protocol to its Screen Sharing app, for its clipboard;\n");
+        fprintf(stderr, "                       other viewers are served as usual\n");
         rfbUsage();
         exit(EXIT_SUCCESS);
     }
@@ -1245,6 +1294,8 @@ int main(int argc,char *argv[])
       rfbScreen->displayHook = applyPictureOptions;
 
   rfbRunEventLoop(rfbScreen,-1,TRUE);
+  if(ardMode && !ardStart(rfbScreen, ardPort, ardInterface))
+      exit(1);
 
   /*
      The VNC machinery is in the background now and framebuffer updating happens on another thread as well.
